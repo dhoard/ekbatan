@@ -2,7 +2,7 @@
 # every push to `main` that touches the website. The site ends up at
 #     https://ekbatan-io.github.io/ekbatan/
 # so `BASE=/ekbatan/` is passed to the build — see `website/astro.config.mjs`
-# and `website/src/lib/remark-base-path.mjs` for how that prefix flows through
+# and `website/src/plugins/remark-base-path.mjs` for how that prefix flows through
 # to every internal link in the rendered HTML.
 name: Deploy website to GitHub Pages
 
@@ -31,11 +31,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: withastro/action@v3
+      - uses: actions/checkout@v7
+      - uses: withastro/action@v6
         with:
           path: website
-          node-version: 22
+          # The current Node LTS. Astro 7 needs Node 22.22 or later.
+          node-version: 26
           package-manager: npm@latest
         env:
           # Astro reads this in `website/astro.config.mjs` and `remark-base-path`
@@ -51,4 +52,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
