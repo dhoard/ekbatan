@@ -316,7 +316,7 @@ Keep `quarkus-flyway` on the classpath for Flyway/Quarkus/native-image integrati
 ```kotlin
 // build.gradle.kts
 dependencies {
-    implementation("io.github.ekbatan-io:ekbatan-flyway:1.1.3")
+    implementation("io.github.ekbatan-io:ekbatan-flyway:1.3.2")
 
     // Quarkus integration for Flyway and native-image support.
     implementation("io.quarkus:quarkus-flyway")
@@ -334,7 +334,7 @@ dependencies {
 <dependency>
     <groupId>io.github.ekbatan-io</groupId>
     <artifactId>ekbatan-flyway</artifactId>
-    <version>1.1.3</version>
+    <version>1.3.2</version>
 </dependency>
 <dependency>
     <groupId>io.quarkus</groupId>
@@ -437,7 +437,7 @@ ekbatan.jobs.polling-interval=PT1S
 ekbatan.jobs.shutdown-max-wait=PT5S
 ```
 
-> **Durations are ISO-8601.** `PT10S` (10 seconds), `PT0.2S` (200 ms), `PT5M` (5 minutes). Spring Boot's shorthand - `10s`, `200ms` - is **not** accepted: the value is bound by Jackson's `Duration` deserializer, which calls `Duration.parse`, so a shorthand value fails at startup with `Cannot deserialize value of type java.time.Duration`.
+> **Durations are ISO-8601.** `PT10S` (10 seconds), `PT0.2S` (200 ms), `PT5M` (5 minutes), `P7D` (7 days). Anything else stops the application at startup with a message naming the setting. That includes Spring Boot's shorthand - `10s`, `200ms` - and a bare number: `10` used to be read quietly as 10 seconds, and is now refused. See [Durations](/reference/connecting/#durations).
 
 ## What's deliberately *not* bridged
 

@@ -109,9 +109,9 @@ CREATE INDEX last_heartbeat_idx        ON scheduled_tasks (last_heartbeat);
 CREATE INDEX priority_execution_time_idx ON scheduled_tasks (priority DESC, execution_time ASC);
 ```
 
-For the MySQL/MariaDB equivalents, see db-scheduler's [`postgresql_tables.sql`](https://github.com/kagkarlsson/db-scheduler/tree/master/db-scheduler/src/main/resources) and [`mysql_tables.sql`](https://github.com/kagkarlsson/db-scheduler/tree/master/db-scheduler/src/main/resources). The `TIMESTAMP WITH TIME ZONE` column is db-scheduler's choice (this is the one place the framework deliberately steps off the always-`TIMESTAMP` rule — db-scheduler owns the table and its schema).
+The `TIMESTAMP WITH TIME ZONE` column is db-scheduler's choice (this is the one place the framework deliberately steps off the always-`TIMESTAMP` rule — db-scheduler owns the table and its schema). On MySQL and MariaDB the time columns are `DATETIME(6)`, as in db-scheduler's current [`mysql_tables.sql`](https://github.com/kagkarlsson/db-scheduler/blob/master/db-scheduler/src/test/resources/mysql_tables.sql) and [`mariadb_tables.sql`](https://github.com/kagkarlsson/db-scheduler/blob/master/db-scheduler/src/test/resources/mariadb_tables.sql), and `JobRegistry` writes them in UTC whatever the JVM's time zone. Don't use `TIMESTAMP(6)` there: it ends in 2038 and refuses the year 2500 that db-scheduler writes as "never". [`scheduled_tasks`](../database/tables/scheduled-tasks.md) has the DDL for each database, and how to upgrade a `TIMESTAMP(6)` table.
 
-A reference migration lives in [`ekbatan-integration-tests/distributed-jobs-pg/src/test/resources/db/migration/V0001__create_scheduled_tasks.sql`](../../ekbatan-integration-tests/distributed-jobs-pg/src/test/resources/db/migration/V0001__create_scheduled_tasks.sql).
+Reference migrations live in the integration tests: [PostgreSQL](../../ekbatan-integration-tests/distributed-jobs-pg/src/test/resources/db/migration/V0001__create_scheduled_tasks.sql), [MySQL](../../ekbatan-integration-tests/distributed-jobs-mysql/src/test/resources/db/migration/V0001__create_scheduled_tasks.sql) and [MariaDB](../../ekbatan-integration-tests/distributed-jobs-mariadb/src/test/resources/db/migration/V0001__create_scheduled_tasks.sql).
 
 ## Wiring without DI
 
@@ -172,15 +172,15 @@ ekbatan:
                 maximum-pool-size: 5
 ```
 
-> **Durations are ISO-8601.** `PT10S` (10 seconds), `PT0.2S` (200 ms), `PT5M` (5 minutes). Spring Boot's shorthand - `10s`, `200ms` - is **not** accepted: the value is bound by Jackson's `Duration` deserializer, which calls `Duration.parse`, so a shorthand value fails at startup with `Cannot deserialize value of type java.time.Duration`.
+> **Durations are ISO-8601.** `PT10S` (10 seconds), `PT0.2S` (200 ms), `PT5M` (5 minutes), `P7D` (7 days). Anything else stops the application at startup with a message naming the setting. That includes Spring Boot's shorthand - `10s`, `200ms` - and a bare number: `10` used to be read quietly as 10 seconds, and is now refused. See [Durations](../database/connecting.md#durations).
 
 ### What the three knobs do
 
 | Property | Default | What it controls |
 |---|---|---|
-| `polling-interval` | **10s** (db-scheduler's) | How often each instance asks the database for due work. Sets start latency: a job due at 12:00:00 may begin at 12:00:07. |
-| `heartbeat-interval` | **10s** (Ekbatan's own) | How often a *running* execution stamps `last_heartbeat`, proving it hasn't crashed. |
-| `shutdown-max-wait` | **30 min** (db-scheduler's) | How long `stop()` lets in-flight executions finish before forcing termination. |
+| `polling-interval` | **`PT10S`** (db-scheduler's) | How often each instance asks the database for due work. Sets start latency: a job due at 12:00:00 may begin at 12:00:07. |
+| `heartbeat-interval` | **`PT10S`** (Ekbatan's own) | How often a *running* execution stamps `last_heartbeat`, proving it hasn't crashed. |
+| `shutdown-max-wait` | **`PT30M`** (db-scheduler's) | How long `stop()` lets in-flight executions finish before forcing termination. |
 
 Two of those resolve to db-scheduler's own defaults when unset. **`heartbeat-interval` does not** - the framework substitutes 10 seconds where db-scheduler would use 5 minutes.
 

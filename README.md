@@ -28,7 +28,7 @@ Ekbatan is published on [Maven Central](https://central.sonatype.com/namespace/i
 
 ```kotlin
 dependencies {
-    implementation("io.github.ekbatan-io:ekbatan-spring-boot-starter:1.1.3")
+    implementation("io.github.ekbatan-io:ekbatan-spring-boot-starter:1.3.2")
 }
 ```
 
@@ -36,7 +36,7 @@ dependencies {
 
 ```kotlin
 dependencies {
-    implementation("io.github.ekbatan-io:ekbatan-quarkus:1.1.3")
+    implementation("io.github.ekbatan-io:ekbatan-quarkus:1.3.2")
 }
 ```
 
@@ -44,8 +44,8 @@ dependencies {
 
 ```kotlin
 dependencies {
-    implementation("io.github.ekbatan-io:ekbatan-micronaut:1.1.3")
-    annotationProcessor("io.github.ekbatan-io:ekbatan-micronaut:1.1.3")
+    implementation("io.github.ekbatan-io:ekbatan-micronaut:1.3.2")
+    annotationProcessor("io.github.ekbatan-io:ekbatan-micronaut:1.3.2")
     annotationProcessor("io.micronaut:micronaut-inject-java")
 }
 ```
@@ -55,35 +55,35 @@ dependencies {
 ```kotlin
 dependencies {
     // ── Required ────────────────────────────────────────────────────────────
-    implementation("io.github.ekbatan-io:ekbatan-core:1.1.3")
+    implementation("io.github.ekbatan-io:ekbatan-core:1.3.2")
 
     // ── Optional capabilities ───────────────────────────────────────────────
 
     // @AutoBuilder code generation — generates *Builder classes for Models/Entities
     // (skip if you'd rather write the builders by hand)
-    compileOnly("io.github.ekbatan-io:ekbatan-annotation-processor:1.1.3")
-    annotationProcessor("io.github.ekbatan-io:ekbatan-annotation-processor:1.1.3")
+    compileOnly("io.github.ekbatan-io:ekbatan-annotation-processor:1.3.2")
+    annotationProcessor("io.github.ekbatan-io:ekbatan-annotation-processor:1.3.2")
 
     // In-process event handlers (fanout + handling jobs over the eventlog)
-    implementation("io.github.ekbatan-io:ekbatan-local-event-handler:1.1.3")
+    implementation("io.github.ekbatan-io:ekbatan-local-event-handler:1.3.2")
 
     // Distributed background jobs (db-scheduler facade; cluster-exclusive scheduling)
-    implementation("io.github.ekbatan-io:ekbatan-distributed-jobs:1.1.3")
+    implementation("io.github.ekbatan-io:ekbatan-distributed-jobs:1.3.2")
 
     // Redis-backed distributed KeyedLockProvider (Redisson under the hood)
-    implementation("io.github.ekbatan-io:ekbatan-keyed-lock-redis:1.1.3")
+    implementation("io.github.ekbatan-io:ekbatan-keyed-lock-redis:1.3.2")
 
     // GraalVM native-image Features (auto-loaded; include only if you build native binaries)
-    implementation("io.github.ekbatan-io:ekbatan-native:1.1.3")
+    implementation("io.github.ekbatan-io:ekbatan-native:1.3.2")
 
     // Testing helpers: ActionSpec, ActionAssert, VirtualClock, and Testcontainers utilities
-    testImplementation("io.github.ekbatan-io:ekbatan-test-support:1.1.3")
+    testImplementation("io.github.ekbatan-io:ekbatan-test-support:1.3.2")
 
     // ── Wire-format DTOs (only for Kafka consumer apps reading from the eventlog) ──
     // Pick the one matching your Kafka serializer; not needed in the producer app itself.
-    implementation("io.github.ekbatan-io:ekbatan-action-event-json:1.1.3")
-    implementation("io.github.ekbatan-io:ekbatan-action-event-avro:1.1.3")
-    implementation("io.github.ekbatan-io:ekbatan-action-event-protobuf:1.1.3")
+    implementation("io.github.ekbatan-io:ekbatan-action-event-json:1.3.2")
+    implementation("io.github.ekbatan-io:ekbatan-action-event-avro:1.3.2")
+    implementation("io.github.ekbatan-io:ekbatan-action-event-protobuf:1.3.2")
 }
 ```
 
@@ -95,7 +95,7 @@ Substitute the artifactId for your stack — `ekbatan-spring-boot-starter`, `ekb
 <dependency>
     <groupId>io.github.ekbatan-io</groupId>
     <artifactId>ekbatan-spring-boot-starter</artifactId>
-    <version>1.1.3</version>
+    <version>1.3.2</version>
 </dependency>
 ```
 
@@ -492,6 +492,7 @@ These are **not** examples in the "copy me" sense — they're the framework's ow
 | `core-repo/{pg,mysql,mariadb}/` | Repository CRUD coverage across all three supported databases (81 tests per dialect) |
 | `keyed-lock-provider/{pg,mariadb,mysql,redis}/` | `KeyedLockProvider` implementations and reentrancy/timeout coverage |
 | `distributed-jobs-pg/` | `JobRegistry` + `DistributedJob` cluster-exclusive scheduling |
+| `distributed-jobs-{mysql,mariadb}/` | `JobRegistry` on MySQL / MariaDB: `DATETIME(6)` times written in UTC, past 2038 |
 | `event-pipeline/` | End-to-end Debezium → Kafka pipeline with JSON, Avro (SMT), and Protobuf (SMT) variants |
 | `local-event-handler/{shared,pg,mariadb,mysql}/` | In-process consumer (fan-out + handling jobs) on PG / MariaDB / MySQL |
 | `di/{spring-boot-starter,quarkus,micronaut}/` | DI integration smoke tests for the framework's auto-config / extension / visitor |

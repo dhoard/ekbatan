@@ -28,6 +28,25 @@ env:
   # containers. Avoid failing heavy verification before tests start if Docker Hub
   # cannot serve the optional Testcontainers Ryuk reaper image.
   TESTCONTAINERS_RYUK_DISABLED: "true"
+  # Testcontainers puts this in front of every Docker Hub image name, so postgres:17 comes from
+  # mirror.gcr.io/postgres:17: Google's public copy of Docker Hub, which needs no login. Docker Hub
+  # limits how often GitHub's runners may pull, and on 2026-12-16 it turned them away altogether
+  # (https://github.com/actions/runner-images/issues/15549). The database the examples' jOOQ plugin
+  # starts comes through Testcontainers too.
+  TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX: mirror.gcr.io/
+  # Maven Central answers "429 Too Many Requests" when it gets too many requests from GitHub's
+  # runners. Gradle and Maven try again, but only for seconds: Gradle 3 times, 1 s and 2 s apart,
+  # and then it stops using the repository for the rest of the build; Maven 4 times, 5, 10 and
+  # 15 s apart. Here each keeps trying for about 4 minutes: Gradle 8 times, waiting 2 s and then
+  # twice as long each time; Maven 8 more times, waiting 7 s and then 7 s longer each time. Most
+  # files come from Google's copy of Maven Central now (the "Ask Google's Copy Of Maven Central
+  # First" steps); this is for the rest.
+  GRADLE_OPTS: >-
+    -Dorg.gradle.internal.repository.max.tentatives=8
+    -Dorg.gradle.internal.repository.initial.backoff=2000
+  MAVEN_OPTS: >-
+    -Daether.transport.http.retryHandler.count=8
+    -Daether.transport.http.retryHandler.interval=7000
 
 jobs:
   activity:
@@ -99,6 +118,18 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic # open source; the default cache is closed-source, under Gradle's terms of use
+          # Read only. This cache is one entry for the whole repository, and the first job to finish
+          # writes it, for as long as the build files stay the same. CI's full build on main writes it,
+          # with every dependency in it; when this job finished first, it wrote one with almost none.
+          cache-read-only: true
+
+      # Libraries and plugins come from Google's copy of Maven Central first, and from Maven Central
+      # only when the copy doesn't have them; see the comment in the file.
+      - name: Ask Google's Copy Of Maven Central First
+        shell: bash
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .github/google-maven-central/google-maven-central.init.gradle.kts ~/.gradle/init.d/
 
       - name: List modules
         id: list
@@ -142,6 +173,14 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic # open source; the default cache is closed-source, under Gradle's terms of use
+          cache-read-only: true # CI on main writes this cache, as in Enumerate Native Test Modules
+
+      # As in Enumerate Native Test Modules.
+      - name: Ask Google's Copy Of Maven Central First
+        shell: bash
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .github/google-maven-central/google-maven-central.init.gradle.kts ~/.gradle/init.d/
 
       - name: Verify GraalVM
         shell: bash
@@ -194,6 +233,14 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic # open source; the default cache is closed-source, under Gradle's terms of use
+          cache-read-only: true # CI on main writes this cache, as in Enumerate Native Test Modules
+
+      # As in Enumerate Native Test Modules.
+      - name: Ask Google's Copy Of Maven Central First
+        shell: bash
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cp .github/google-maven-central/google-maven-central.init.gradle.kts ~/.gradle/init.d/
 
       # An example on another version would quietly fetch that version from Maven Central and test
       # it instead of this commit.
@@ -288,12 +335,68 @@ jobs:
         with:
           distribution: graalvm
           java-version: 25
-          cache: maven
 
       - name: Set Up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic # open source; the default cache is closed-source, under Gradle's terms of use
+          cache-disabled: true # this job's dependencies are in the family cache below
+
+      # Libraries and plugins come from Google's copy of Maven Central first, and from Maven Central
+      # only when the copy doesn't have them; see the comments in the two files. Ekbatan still comes
+      # from this commit: Gradle looks in mavenLocal() before the copy, and Maven looks in its local
+      # repository before any other.
+      - name: Ask Google's Copy Of Maven Central First
+        shell: bash
+        run: |
+          mkdir -p ~/.gradle/init.d ~/.m2
+          cp .github/google-maven-central/google-maven-central.init.gradle.kts ~/.gradle/init.d/
+          cp .github/google-maven-central/settings.xml ~/.m2/settings.xml
+
+      # Each example keeps its own cache entry, so once it has one, a run fetches nothing from Maven
+      # Central. A new entry starts from the example's last one this month, or else from another
+      # example of the same framework and build tool (spring-boot-gradle, quarkus-maven and so on, read
+      # from the project's name), which needs nearly the same dependencies. Before, every job shared
+      # setup-java's one Maven cache and setup-gradle's one Gradle cache, so the job that finished first
+      # decided what all the others got, and they fetched the rest from Maven Central. The month is in
+      # the key so the cache starts again each month rather than keep every version it ever held.
+      - name: Name The Dependency Cache
+        id: family
+        shell: bash
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: |
+          set -euo pipefail
+          case "$PROJECT" in
+            spring-boot-*) framework=spring-boot ;;
+            quarkus-*) framework=quarkus ;;
+            micronaut-*) framework=micronaut ;;
+            *) echo "::error::$PROJECT starts with no framework this workflow knows"; exit 1 ;;
+          esac
+          case "$PROJECT" in
+            *-gradle-*) build=gradle ;;
+            *-maven-*) build=maven ;;
+            *) echo "::error::$PROJECT has neither -gradle- nor -maven- in its name"; exit 1 ;;
+          esac
+          echo "name=$framework-$build" >> "$GITHUB_OUTPUT"
+          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+
+      # Saved when the job ends, if it passed, without Ekbatan (see the last step).
+      - name: Cache Dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.m2/repository
+            ~/.m2/wrapper
+          key: >-
+            heavy-examples-${{ steps.family.outputs.name }}-${{ steps.family.outputs.month }}-${{
+            matrix.project }}-${{
+            hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle-wrapper.properties',
+            '**/*.versions.toml', '**/pom.xml', '**/maven-wrapper.properties') }}
+          restore-keys: |
+            heavy-examples-${{ steps.family.outputs.name }}-${{ steps.family.outputs.month }}-${{ matrix.project }}-
+            heavy-examples-${{ steps.family.outputs.name }}-${{ steps.family.outputs.month }}-
 
       - name: Download Ekbatan
         uses: actions/download-artifact@v8
@@ -311,6 +414,12 @@ jobs:
         working-directory: ekbatan-examples/${{ matrix.project }}
         shell: bash
         run: ${{ matrix.command }}
+
+      # Ekbatan comes from this commit, never from a cache, so it is taken out before the cache is
+      # saved. A "!" path in the cache step can't do it: that leaves out only what a wildcard lists.
+      - name: Leave Ekbatan Out Of The Dependency Cache
+        shell: bash
+        run: rm -rf ~/.m2/repository/io/github/ekbatan-io
 
       - name: Upload Example JVM Test Reports
         if: failure() || cancelled()
@@ -403,18 +512,68 @@ jobs:
         with:
           distribution: graalvm
           java-version: 25
-          cache: maven
 
       - name: Set Up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic # open source; the default cache is closed-source, under Gradle's terms of use
+          cache-disabled: true # this job's dependencies are in the family cache below
+
+      # As in the JVM jobs.
+      - name: Ask Google's Copy Of Maven Central First
+        shell: bash
+        run: |
+          mkdir -p ~/.gradle/init.d ~/.m2
+          cp .github/google-maven-central/google-maven-central.init.gradle.kts ~/.gradle/init.d/
+          cp .github/google-maven-central/settings.xml ~/.m2/settings.xml
 
       - name: Verify GraalVM
         shell: bash
         run: |
           java -version
           native-image --version
+
+      # As in the JVM jobs. A native example's entry also holds the native build plugin and what it
+      # brings, which a JVM example never fetches; a new one starts from the example's last entry this
+      # month, another native example of the family, or else the JVM examples of the family.
+      - name: Name The Dependency Cache
+        id: family
+        shell: bash
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: |
+          set -euo pipefail
+          case "$PROJECT" in
+            spring-boot-*) framework=spring-boot ;;
+            quarkus-*) framework=quarkus ;;
+            micronaut-*) framework=micronaut ;;
+            *) echo "::error::$PROJECT starts with no framework this workflow knows"; exit 1 ;;
+          esac
+          case "$PROJECT" in
+            *-gradle-*) build=gradle ;;
+            *-maven-*) build=maven ;;
+            *) echo "::error::$PROJECT has neither -gradle- nor -maven- in its name"; exit 1 ;;
+          esac
+          echo "name=$framework-$build" >> "$GITHUB_OUTPUT"
+          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+
+      # Saved when the job ends, if it passed, without Ekbatan (see the last step).
+      - name: Cache Dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.m2/repository
+            ~/.m2/wrapper
+          key: >-
+            heavy-examples-${{ steps.family.outputs.name }}-native-${{ steps.family.outputs.month }}-${{
+            matrix.project }}-${{
+            hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle-wrapper.properties',
+            '**/*.versions.toml', '**/pom.xml', '**/maven-wrapper.properties') }}
+          restore-keys: |
+            heavy-examples-${{ steps.family.outputs.name }}-native-${{ steps.family.outputs.month }}-${{ matrix.project }}-
+            heavy-examples-${{ steps.family.outputs.name }}-native-${{ steps.family.outputs.month }}-
+            heavy-examples-${{ steps.family.outputs.name }}-${{ steps.family.outputs.month }}-
 
       - name: Download Ekbatan
         uses: actions/download-artifact@v8
@@ -437,6 +596,12 @@ jobs:
             export GRADLE_OPTS="${GRADLE_OPTS:-} -Dorg.gradle.java.installations.paths=$JAVA_HOME -Dorg.gradle.java.installations.auto-detect=false"
           fi
           ${{ matrix.command }}
+
+      # Ekbatan comes from this commit, never from a cache, so it is taken out before the cache is
+      # saved. A "!" path in the cache step can't do it: that leaves out only what a wildcard lists.
+      - name: Leave Ekbatan Out Of The Dependency Cache
+        shell: bash
+        run: rm -rf ~/.m2/repository/io/github/ekbatan-io
 
       - name: Upload Example Native Test Reports
         if: failure() || cancelled()

@@ -11,7 +11,9 @@ Every entry of a shard member's `configs:` map - `primary-config`, `secondary-co
 | `password` | no | The login password. Leave it out for a login that has none: an IAM token, a client certificate, Kerberos, or a driver plugin that supplies it. The empty string stays a valid password. |
 | `driver-class-name` | no | The JDBC driver class, when it should not be found from the URL. A blank value means none, as when it is left out. |
 | `data-source-properties` | no | Extra settings for the driver; see below. |
-| `maximum-pool-size`, `minimum-idle`, `idle-timeout`, `leak-detection-threshold` | no | Pool settings. |
+| `maximum-pool-size`, `minimum-idle`, `idle-timeout`, `leak-detection-threshold` | no | Pool settings. The two timeouts are lengths of time: see [Durations](#durations). |
+| `pool-timeout` | no | How long a request waits for a free connection before it fails: 30 seconds when left out, at least `PT0.25S`. A length of time: see [Durations](#durations). It is HikariCP's `connectionTimeout`; that name is refused, with a pointer to this one. |
+| `max-lifetime` | no | How old a pooled connection may get before the pool replaces it: 30 minutes when left out, at least `PT30S`. A length of time: see [Durations](#durations) and [How long a connection lives](#how-long-a-connection-lives). It is HikariCP's `maxLifetime`. |
 
 With no `username`, and nothing else supplying one, the PostgreSQL, MySQL and MariaDB drivers all log in as the operating-system user. Ekbatan therefore logs a warning when a pool or a migration is built without a username.
 
@@ -67,6 +69,72 @@ dataSourceConfig()
         .dataSourceProperties(Map.of("ApplicationName", "orders-service"))
         .build();
 ```
+
+## Durations
+
+Every length of time Ekbatan reads from configuration is an ISO-8601 duration, as Java's `Duration.parse` reads it: `PT30S` is 30 seconds, `PT10M` 10 minutes, `PT1H30M` an hour and a half, `P7D` 7 days, `PT0.5S` half a second. Here that means `idle-timeout`, `pool-timeout`, `max-lifetime` and `leak-detection-threshold`; it is the same for every duration under `ekbatan.jobs` ([Distributed jobs](../jobs/distributed-jobs.md)) and `ekbatan.local-event-handler` ([Local event handler](../events/local-event-handler.md)).
+
+- **A bare number is refused**, never read in some unit. `idle-timeout: 600000` stops the application at startup with `idleTimeout must be an ISO-8601 duration such as PT10M; a bare number is refused (it used to mean milliseconds: 600000 is PT10M)`. `pool-timeout: 30000` and `max-lifetime: 1800000` get the same message without the part in brackets: neither ever took a number.
+- **Shorthand is refused too.** `10s`, `5m` and `1h` are not ISO-8601: `idleTimeout must be an ISO-8601 duration such as PT10M, but was '5m'`.
+- **A blank value leaves the setting unset**, as when it is left out - which is what an unset `${VARIABLE:}` placeholder gives.
+- **The pool counts whole milliseconds**, so a value finer than that (`PT0.0005S`) is refused rather than rounded.
+- **Driver settings keep the driver's own unit.** Ekbatan does not read what is in `data-source-properties`; the driver does, in the unit it documents - PostgreSQL's `loginTimeout` in seconds, MySQL's `connectTimeout` in milliseconds.
+
+```yaml
+lock-config:
+  jdbc-url: jdbc:postgresql://locks-db.internal:5432/orders
+  username: orders_app
+  idle-timeout: PT10M              # Ekbatan's setting: ISO-8601
+  pool-timeout: PT5S               # a request waits at most 5 seconds for a connection
+  leak-detection-threshold: PT0S   # PT0S turns leak detection off
+  data-source-properties:
+    loginTimeout: 10               # the driver's setting: PostgreSQL reads seconds
+```
+
+**Upgrading from 1.2.0 or earlier:** `idle-timeout` and `leak-detection-threshold` used to be milliseconds. `600000` is now `PT10M`, `60000` is `PT1M`, `30000` is `PT30S` and `0` is `PT0S`. The jobs and local-event-handler durations always appeared here in ISO-8601, but a bare number there used to be read quietly as seconds: `10` was `PT10S`.
+
+## How long a connection lives
+
+`max-lifetime` is how old a pooled connection may get. Once a connection is older and nobody is using it, the pool closes it and opens a new one; a connection in use is closed when it is given back. Left out, it is 30 minutes. It is HikariCP's `maxLifetime`.
+
+Set it a few seconds shorter than any limit the database or the network puts on how long a connection may stay open, as HikariCP advises. Then the pool replaces each connection between uses, before anything cuts it under a query.
+
+```yaml
+primary-config:
+  jdbc-url: jdbc:postgresql://orders-db.internal:5432/orders
+  username: orders_app
+  max-lifetime: PT14M50S   # the proxy in front of the database cuts connections at 15 minutes
+```
+
+- **HikariCP takes a random amount, up to a quarter, off each connection's lifetime**, so the connections do not all close at once. With the default, a connection lives between 22.5 and 30 minutes.
+- **At least 30 seconds.** HikariCP replaces anything shorter with 30 minutes, so `max-lifetime: PT10S` stops the application at startup with `maxLifetime must be at least 30 seconds (PT30S); HikariCP replaces anything shorter with 30 minutes`.
+- **Zero is refused.** HikariCP would read it as no limit at all, the opposite of what it says. For practically no limit, write a long duration such as `P30D`.
+- **An `idle-timeout` as long as the lifetime does nothing.** HikariCP turns it off, since the lifetime closes those connections first.
+
+## A limit on connecting
+
+Ekbatan has no setting of its own for how long opening a connection may take: that limit is the driver's, written in `data-source-properties`. Set it in production. Without it, a database server that accepts the connection and then never answers can hold a migration at deploy for ever, and on PostgreSQL it can stop a pool from opening connections at all.
+
+The obvious name does not always do the job. Measured against a server that accepts the connection and never answers:
+
+| Driver | Limits the whole try | Left out | Does not |
+|---|---|---|---|
+| PostgreSQL (pgjdbc 42.7.14) | `loginTimeout`, in seconds: `3` gave up after 3.0 s | no limit of its own | `connectTimeout` (seconds, default 10) only covers reaching the server: with it, a try was still waiting after 25 s |
+| MySQL (Connector/J 26.10) | `socketTimeout`, in milliseconds: `3000` gave up after 3.1 s. It also limits how long every query waits for an answer, so it must be longer than the slowest query | no limit of its own | `connectTimeout` (milliseconds) only covers reaching the server: `3000` was still waiting after 25 s |
+| MariaDB (Connector/J 4.0.0) | `connectTimeout`, in milliseconds | 30 seconds: gave up after 30.1 s | - |
+
+```yaml
+primary-config:
+  jdbc-url: jdbc:postgresql://orders-db.internal:5432/orders
+  username: orders_app
+  data-source-properties:
+    loginTimeout: 10   # PostgreSQL: a try that takes longer than 10 seconds gives up
+```
+
+- **A request still gives up after `pool-timeout`.** HikariCP stops the caller when the pool timeout runs out, whatever the driver is doing: with 2000 ms, a request gave up after 2.0 s.
+- **On PostgreSQL, a try that never ends stops the pool's next tries.** In 15 seconds against a server that never answered, a pool without `loginTimeout` made one try, which never ended, and no other; with `loginTimeout: 1` it kept trying.
+- **Once a pool is built, MySQL and MariaDB connect under its timeout.** HikariCP passes the pool timeout, in whole seconds, to the JVM-wide `DriverManager` login timeout, and these two drivers use that when their own setting is left out: after a pool with `pool-timeout: PT2S`, both gave up after 2.1 s. PostgreSQL's driver ignores it. The last pool built sets it for the whole JVM, so set the driver's own setting rather than count on it.
+- **A migration at deploy has no pool**, so it waits as long as the driver does - see [How migrations connect](#how-migrations-connect).
 
 ## No user name or secret in the URL
 

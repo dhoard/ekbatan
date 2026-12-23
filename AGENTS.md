@@ -54,6 +54,8 @@ ekbatan/
 │   │   ├── mysql/                         # MySQLKeyedLockProvider
 │   │   └── redis/                         # RedisKeyedLockProvider (Redisson + Redis testcontainer)
 │   ├── distributed-jobs-pg/               # JobRegistry integration tests (PostgreSQL)
+│   ├── distributed-jobs-mysql/            # JobRegistry on MySQL: DATETIME(6) times written in UTC
+│   ├── distributed-jobs-mariadb/          # JobRegistry on MariaDB: DATETIME(6) times written in UTC
 │   └── event-pipeline/                    # Debezium → Kafka JSON/Avro/Protobuf event streaming
 ├── build-logic/                           # Gradle build conventions (included build)
 └── config/checkstyle/                     # Checkstyle rules
@@ -137,7 +139,7 @@ Recurring background jobs that run on at-most-one instance across a cluster — 
 - **`DistributedJob`** — abstract class. Implementers provide `name()` (cluster-wide unique), `schedule()` (any db-scheduler `Schedule` — `FixedDelay`, `FixedRate`, `Cron`, `Daily`, etc.), and `execute(ExecutionContext)`.
 - **`JobRegistry`** — builder over db-scheduler's `Scheduler`. Auto-sizes `threads(jobs.size())` for the polling batch, swaps in `Executors.newVirtualThreadPerTaskExecutor()` for workers, registers a JVM shutdown hook by default. Curated knobs: `pollInterval`, `heartbeatInterval`, `shutdownMaxWait`, `registerShutdownHook`. Escape hatch: `customizeScheduler(Consumer<SchedulerBuilder>)` runs last in `build()` for any advanced db-scheduler setting not exposed (e.g. `missedHeartbeatsLimit`, `deleteUnresolvedAfter`, custom polling strategy).
 
-Coordination semantics are inherited from db-scheduler: every instance polls the shared `scheduled_tasks` table, only one wins the atomic claim per scheduled slot, dead executions are reclaimed via heartbeat staleness. The module needs a separate `scheduled_tasks` table provisioned in the application's database (db-scheduler's verbatim PG schema is in `ekbatan-integration-tests/distributed-jobs-pg/src/test/resources/db/migration/V0001__create_scheduled_tasks.sql`).
+Coordination semantics are inherited from db-scheduler: every instance polls the shared `scheduled_tasks` table, only one wins the atomic claim per scheduled slot, dead executions are reclaimed via heartbeat staleness. The module needs a separate `scheduled_tasks` table provisioned in the application's database (db-scheduler's verbatim PG schema is in `ekbatan-integration-tests/distributed-jobs-pg/src/test/resources/db/migration/V0001__create_scheduled_tasks.sql`). On MySQL and MariaDB its time columns are `DATETIME(6)`, which `JobRegistry` writes in UTC (db-scheduler's `alwaysPersistTimestampInUTC`, pinned with the dialect in `jdbcCustomizationFor`) - never `TIMESTAMP(6)`, which ends in 2038 and refuses the year 2500 db-scheduler writes as "never". `distributed-jobs-mysql` and `distributed-jobs-mariadb` pin both.
 
 ### Annotation Processor (`ekbatan-annotation-processor/`)
 
@@ -534,7 +536,7 @@ For MariaDB/MySQL TestContainers, place init SQL in `src/test/resources/<dialect
 
 Ekbatan instruments its action execution pipeline using the **OpenTelemetry API** (`opentelemetry-api`). The library depends only on the API — no SDK. When no OTel SDK is registered at runtime, all tracing calls are no-ops with zero overhead. Consumers bring their own `opentelemetry-sdk` and exporters.
 
-**Instrumentation scope:** `io.ekbatan.core` version `1.1.3`, obtained from `GlobalOpenTelemetry.get().getTracer(...)`.
+**Instrumentation scope:** `io.ekbatan.core` version `1.3.2`, obtained from `GlobalOpenTelemetry.get().getTracer(...)`.
 
 **Span hierarchy:**
 ```
@@ -703,6 +705,8 @@ public final class Foo {
 | Optional object | `Optional<T>` | `Optional.of(default)` or `Optional.empty()` | `this.field = Optional.of(value)` | `this.field = builder.field` (setter's `Optional.of` already rejects null) |
 | Collection | `List<T>` | `new ArrayList<>()` | Replace: `new ArrayList<>(value)`, Add: `this.list.add(value)` | `List.copyOf(builder.field)` (rejects null) |
 | Field with dependent default | `Optional<T>` | `Optional.empty()` | `this.field = Optional.of(value)` | `builder.field.orElseGet(() -> computeDefault())` |
+
+**A duration read from configuration** is an ISO-8601 duration (`PT10S`, `PT10M`, `P7D`) and nothing else: a bare number is refused, never read in some unit. Keep the builder's typed setter for code (`Duration`, or `long` milliseconds where Hikari needs them) and add a private `@JsonProperty` `String` overload of the same name that calls `ConfigDurations.parse` / `parseMillis` - Jackson picks the annotated overload, so every mapper (the three DIs and a plain YAML read) gets the rule. Driver settings in `dataSourceProperties` are the driver's, in its own unit, and are never read this way.
 
 #### Naming Conventions for Builder Methods
 

@@ -1,5 +1,7 @@
 package io.ekbatan.core.config;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
+import io.ekbatan.core.internal.ConfigDurations;
 import io.ekbatan.core.internal.Validate;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -55,10 +57,36 @@ public final class DataSourceConfig {
     /** Optional minimum number of idle connections kept warm. */
     public final Optional<Integer> minimumIdle;
 
-    /** Optional idle timeout in milliseconds. */
+    /**
+     * Optional idle timeout in milliseconds. Configuration writes it as an ISO-8601 duration
+     * ({@code PT10M}); a bare number is refused there.
+     */
     public final Optional<Long> idleTimeout;
 
-    /** Optional leak-detection threshold in milliseconds; logs a warning when a held connection exceeds it. */
+    /**
+     * Pool timeout in milliseconds: how long a caller waits for a connection from the pool before
+     * it fails. This is HikariCP's {@code connectionTimeout}, named as in Ekbatan's other ports.
+     * Left out, it is 30 seconds: Ekbatan's own default, always handed to HikariCP rather than left
+     * to HikariCP's. At least 250 ms, HikariCP's floor. Configuration writes it as an ISO-8601
+     * duration ({@code PT30S}); a bare number is refused there, and so is HikariCP's name for it.
+     */
+    public final long poolTimeout;
+
+    /**
+     * Max lifetime in milliseconds: how old a pooled connection may get before the pool closes it,
+     * once it is not in use, and opens a new one. This is HikariCP's {@code maxLifetime}, which
+     * takes a random amount, up to a quarter, off each connection's lifetime. Left out, it is 30
+     * minutes, always handed to HikariCP rather than left to HikariCP's default. At least 30
+     * seconds, HikariCP's floor; zero is refused. Configuration writes it as an ISO-8601 duration
+     * ({@code PT30M}); a bare number is refused there.
+     */
+    public final long maxLifetime;
+
+    /**
+     * Optional leak-detection threshold in milliseconds; logs a warning when a held connection
+     * exceeds it. Configuration writes it as an ISO-8601 duration ({@code PT1M}, or {@code PT0S}
+     * for off); a bare number is refused there.
+     */
     public final Optional<Long> leakDetectionThreshold;
 
     private DataSourceConfig(Builder builder) {
@@ -90,6 +118,26 @@ public final class DataSourceConfig {
         this.minimumIdle = builder.minimumIdle;
         builder.idleTimeout.ifPresent(value -> Validate.isTrue(value >= 0, "idleTimeout cannot be negative"));
         this.idleTimeout = builder.idleTimeout;
+        // Both refused here rather than left to HikariCP: it reads 0 as "wait for ever" - not what
+        // a timeout of zero says - and its setConnectionTimeout throws below 250 ms only when the
+        // pool is built, and in its own name, connectionTimeout, not the one configured.
+        Validate.isTrue(builder.poolTimeout > 0, "poolTimeout must be more than zero (left out, it is 30 seconds)");
+        Validate.isTrue(builder.poolTimeout >= 250, "poolTimeout must be at least 250 ms (PT0.25S), HikariCP's floor");
+        this.poolTimeout = builder.poolTimeout;
+        // Both refused here rather than left to HikariCP. Zero means a different thing in each pool
+        // library Ekbatan's ports use - no limit to HikariCP, a crash to Rust's bb8, a new connection
+        // on every use to Python's SQLAlchemy - so it means nothing here. And HikariCP's validate()
+        // quietly replaces anything under 30 seconds with its default of 30 minutes, so 10 seconds
+        // asked for would be 30 minutes got, with only a log line to say so.
+        Validate.isTrue(
+                builder.maxLifetime > 0,
+                "maxLifetime must be more than zero (left out, it is 30 minutes); for practically no limit,"
+                        + " write a long duration such as P30D");
+        Validate.isTrue(
+                builder.maxLifetime >= 30_000,
+                "maxLifetime must be at least 30 seconds (PT30S); HikariCP replaces anything shorter with"
+                        + " 30 minutes");
+        this.maxLifetime = builder.maxLifetime;
         // Zero is Hikari's own way of saying "off" and stays valid. Anything between 1 and 1999 is
         // not: Hikari logs "leakDetectionThreshold is less than 2000ms ... disabling it" and turns
         // the feature off, so the operator who asked for leak detection does not get it and only a
@@ -149,6 +197,12 @@ public final class DataSourceConfig {
     @JsonPOJOBuilder(withPrefix = "")
     public static final class Builder {
 
+        /** Ekbatan's own pool timeout, 30 seconds: what a configuration that leaves it out gets. */
+        private static final long DEFAULT_POOL_TIMEOUT = 30_000;
+
+        /** HikariCP's max lifetime, 30 minutes: what a configuration that leaves it out gets. */
+        private static final long DEFAULT_MAX_LIFETIME = 1_800_000;
+
         private String jdbcUrl;
         private String username;
         private String password;
@@ -157,6 +211,8 @@ public final class DataSourceConfig {
         private int maximumPoolSize = 10;
         private Optional<Integer> minimumIdle = Optional.empty();
         private Optional<Long> idleTimeout = Optional.empty();
+        private long poolTimeout = DEFAULT_POOL_TIMEOUT;
+        private long maxLifetime = DEFAULT_MAX_LIFETIME;
         private Optional<Long> leakDetectionThreshold = Optional.empty();
 
         private Builder() {}
@@ -299,6 +355,89 @@ public final class DataSourceConfig {
         }
 
         /**
+         * Configuration's way in for {@code idleTimeout}: an ISO-8601 duration such as {@code PT10M},
+         * held as the milliseconds {@link #idleTimeout(long)} takes. A bare number is refused, as is
+         * a value finer than a millisecond; a blank one leaves the setting unset. Jackson picks this
+         * method over the {@code long} one because it is annotated.
+         */
+        @JsonProperty
+        private Builder idleTimeout(String idleTimeout) {
+            this.idleTimeout = ConfigDurations.parseMillis("idleTimeout", "PT10M", idleTimeout);
+            return this;
+        }
+
+        /**
+         * Sets how long a caller waits for a connection from the pool before it fails, in
+         * milliseconds - HikariCP's {@code connectionTimeout}. Left unset, it is 30 seconds,
+         * Ekbatan's own default.
+         *
+         * <p>It must be at least {@code 250}: HikariCP refuses anything shorter, and would read
+         * {@code 0} as waiting for ever.
+         *
+         * @param poolTimeout the pool timeout in milliseconds; at least {@code 250}.
+         * @return this builder, for chaining.
+         */
+        public Builder poolTimeout(long poolTimeout) {
+            this.poolTimeout = poolTimeout;
+            return this;
+        }
+
+        /**
+         * Configuration's way in for {@code poolTimeout}: an ISO-8601 duration such as {@code PT30S},
+         * held as the milliseconds {@link #poolTimeout(long)} takes; a blank value leaves the
+         * default. Refuses what {@link #idleTimeout(String)} refuses; a bare number's message gives
+         * no old unit, since this setting never took one.
+         */
+        @JsonProperty
+        private Builder poolTimeout(String poolTimeout) {
+            this.poolTimeout = ConfigDurations.parseNewMillis("poolTimeout", "PT30S", poolTimeout)
+                    .orElse(DEFAULT_POOL_TIMEOUT);
+            return this;
+        }
+
+        /**
+         * HikariCP's name for {@code poolTimeout}, refused with a pointer to Ekbatan's: unknown,
+         * it would get a reader's bare "unrecognized field" error, or be dropped without a word by
+         * a reader that ignores unknown fields - Jackson 3's default. Any value is refused, a
+         * blank one too: the name is what is wrong.
+         */
+        @JsonProperty("connectionTimeout")
+        private Builder connectionTimeout(Object connectionTimeout) {
+            throw new IllegalArgumentException(
+                    "connectionTimeout is HikariCP's name for this setting; write poolTimeout (pool-timeout) instead");
+        }
+
+        /**
+         * Sets how old a pooled connection may get before the pool closes it, once it is not in
+         * use, and opens a new one, in milliseconds - HikariCP's {@code maxLifetime}. Left unset, it
+         * is 30 minutes. HikariCP advises a few seconds shorter than any limit the database or the
+         * network puts on how long a connection may stay open.
+         *
+         * <p>It must be at least {@code 30000}: HikariCP quietly replaces anything shorter with 30
+         * minutes. {@code 0} is refused too; for practically no limit, pass a long time.
+         *
+         * @param maxLifetime the max lifetime in milliseconds; at least {@code 30000}.
+         * @return this builder, for chaining.
+         */
+        public Builder maxLifetime(long maxLifetime) {
+            this.maxLifetime = maxLifetime;
+            return this;
+        }
+
+        /**
+         * Configuration's way in for {@code maxLifetime}: an ISO-8601 duration such as {@code PT30M},
+         * held as the milliseconds {@link #maxLifetime(long)} takes; a blank value leaves the
+         * default. Refuses what {@link #poolTimeout(String)} refuses, a bare number among them
+         * without an old unit, since this setting never took one.
+         */
+        @JsonProperty
+        private Builder maxLifetime(String maxLifetime) {
+            this.maxLifetime = ConfigDurations.parseNewMillis("maxLifetime", "PT30M", maxLifetime)
+                    .orElse(DEFAULT_MAX_LIFETIME);
+            return this;
+        }
+
+        /**
          * Sets the Hikari leak-detection threshold in milliseconds.
          *
          * <p>Pass {@code 0} to switch leak detection off - Hikari's own way of disabling it, and
@@ -312,6 +451,19 @@ public final class DataSourceConfig {
          */
         public Builder leakDetectionThreshold(long leakDetectionThreshold) {
             this.leakDetectionThreshold = Optional.of(leakDetectionThreshold);
+            return this;
+        }
+
+        /**
+         * Configuration's way in for {@code leakDetectionThreshold}: an ISO-8601 duration such as
+         * {@code PT1M}, or {@code PT0S} to switch detection off, held as the milliseconds
+         * {@link #leakDetectionThreshold(long)} takes. Refuses what {@link #idleTimeout(String)}
+         * refuses.
+         */
+        @JsonProperty
+        private Builder leakDetectionThreshold(String leakDetectionThreshold) {
+            this.leakDetectionThreshold =
+                    ConfigDurations.parseMillis("leakDetectionThreshold", "PT1M", leakDetectionThreshold);
             return this;
         }
 
