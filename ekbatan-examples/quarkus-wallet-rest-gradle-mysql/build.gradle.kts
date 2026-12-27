@@ -29,7 +29,7 @@ val mysqlConnectorVersion = "26.10.0"
 val flywayVersion = "13.10.3"
 
 // The jooq-docker plugin needs a MySQL container at codegen time. Run as root so V0000's
-// `CREATE DATABASE eventlog` succeeds without an init script.
+// `CREATE DATABASE wallet_eventlog` succeeds without an init script.
 jooq {
     withContainer {
         image {

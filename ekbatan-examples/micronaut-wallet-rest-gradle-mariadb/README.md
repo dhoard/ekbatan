@@ -2,7 +2,7 @@
 
 A standalone Micronaut example using Ekbatan with **MariaDB**, built with **Gradle**. MariaDB dialect of the Micronaut Gradle triple — siblings are [`micronaut-wallet-rest-gradle-pg`](../micronaut-wallet-rest-gradle-pg) and [`micronaut-wallet-rest-gradle-mysql`](../micronaut-wallet-rest-gradle-mysql). For the Maven equivalent see [`micronaut-wallet-rest-maven-mariadb`](../micronaut-wallet-rest-maven-mariadb).
 
-Native MariaDB `UUID` (no converter), `JSON`, `DATETIME(6)`; `eventlog` as a separate database created by V0000; `mariadb_init.sql` bind-mounted into `/docker-entrypoint-initdb.d/` for the cross-database GRANT.
+Native MariaDB `UUID` (no converter), `JSON`, `DATETIME(6)`; `wallet_eventlog` as a separate database named after the service, created by V0000; `mariadb_init.sql` bind-mounted into `/docker-entrypoint-initdb.d/` for the cross-database GRANT.
 
 ## Run
 

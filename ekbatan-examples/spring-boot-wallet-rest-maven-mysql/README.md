@@ -24,8 +24,8 @@ Concentrated in six places. The first five mirror the MariaDB sibling; the sixth
 | Concern | What changes vs. PG |
 |---|---|
 | Migration types | **`CHAR(36) CHARACTER SET ascii`** for UUID columns (no native UUID type); `JSON` for payloads; `DATETIME(6)` for timestamps; no partial indexes |
-| `eventlog` | a separate **database**, not a schema; created by **`V0000__create_eventlog_database.sql`** before any other migration |
-| Cross-database privilege | `src/main/resources/mysql_init.sql` grants the `wallet` user `ALL PRIVILEGES ON *.*`; mounted to `/docker-entrypoint-initdb.d/` and runs as root on container startup |
+| `wallet_eventlog` | the event tables' own **database**, not a schema, named after the service (`ekbatan.sharding.eventlogSchema` in the config); created by **`V0000__create_eventlog_database.sql`** before any other migration |
+| Cross-database privilege | `src/main/resources/mysql_init.sql` grants the `wallet` user `ALL PRIVILEGES ON wallet_eventlog.*`; mounted to `/docker-entrypoint-initdb.d/` and runs as root on container startup |
 | `<forcedType>` entries in `pom.xml` | `InstantConverter` for `(?i:DATETIME|TIMESTAMP)`, `JSONObjectNodeConverter` for `(?i:JSON)`, **plus** `UuidStringConverter` for `CHAR(36)` columns matching `.*\.id|.*_id` |
 | Generated jOOQ package | `io.example.wallet.generated.jooq.tables.*` (single-database codegen, no `_schema` subpackage) |
 | **`UuidStringConverter`** (MySQL-only) | MySQL has no native `UUID` type. Every UUID column is `CHAR(36) CHARACTER SET ascii`, and `UuidStringConverter` bridges back to `java.util.UUID` at the jOOQ layer. The `includeExpression` scopes the converter to columns named `id` or ending in `_id` — without that, unrelated `CHAR(36)` columns would also bind to `UUID` and break at runtime. |
@@ -39,9 +39,9 @@ The Gradle equivalents use [`dev.monosoul.jooq-docker`](https://github.com/monos
 | `initialize` | `io.fabric8:docker-maven-plugin` | Starts an ephemeral `mysql:9.4.0` container on port 13307. |
 | `initialize` | `org.flywaydb:flyway-maven-plugin` | Runs `src/main/resources/db/migration/*.sql` against that container. Includes `flyway-mysql`. |
 | `generate-sources` | `org.jooq:jooq-codegen-maven` | Introspects the migrated schema and writes generated Java classes to `target/generated-sources/jooq`. The three `<forcedType>` entries land here. |
-| `prepare-package` | `io.fabric8:docker-maven-plugin` | Stops + removes the container. |
+| `process-sources` | `io.fabric8:docker-maven-plugin` | Stops + removes the container, right after code generation. |
 
-The codegen container connects as **root** so the `V0000` migration's `CREATE DATABASE eventlog` succeeds without needing the `mysql_init.sql` GRANT script. The runtime / test containers use the `wallet` user *with* the init-script GRANT.
+The codegen container connects as **root** so the `V0000` migration's `CREATE DATABASE wallet_eventlog` succeeds without needing the `mysql_init.sql` GRANT script. The runtime / test containers use the `wallet` user *with* the init-script GRANT.
 
 See [`docs/database/mysql.md`](../../docs/database/mysql.md) for the per-dialect column-type cheatsheet (including why `CHAR(36)` over `BINARY(16)` for UUIDs), and [`docs/maven/jooq-codegen.md`](../../docs/maven/jooq-codegen.md) for the full codegen-chain reference.
 

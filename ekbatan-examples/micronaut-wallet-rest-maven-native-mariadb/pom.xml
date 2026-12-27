@@ -421,7 +421,7 @@
                     </execution>
                     <execution>
                         <id>stop-codegen-mariadb</id>
-                        <phase>prepare-package</phase>
+                        <phase>process-sources</phase>
                         <goals><goal>stop</goal></goals>
                     </execution>
                 </executions>
@@ -437,7 +437,7 @@
                     <password>${codegen.db.password}</password>
                     <schemas>
                         <schema>wallet</schema>
-                        <schema>eventlog</schema>
+                        <schema>wallet_eventlog</schema>
                     </schemas>
                     <locations>
                         <location>filesystem:src/main/resources/db/migration</location>

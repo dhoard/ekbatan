@@ -36,7 +36,7 @@
         <testcontainers.version>2.0.5</testcontainers.version>
 
         <!-- Single source of truth for the codegen-time database. We connect as root so V0000's
-             CREATE DATABASE eventlog succeeds - the runtime / test containers use a less-
+             CREATE DATABASE wallet_eventlog succeeds - the runtime / test containers use a less-
              privileged `wallet` user with a mariadb_init.sql GRANT, but the codegen container
              is throwaway and root is simpler. -->
         <codegen.db.name>wallet</codegen.db.name>
@@ -336,7 +336,7 @@
                     </execution>
                     <execution>
                         <id>stop-codegen-mariadb</id>
-                        <phase>prepare-package</phase>
+                        <phase>process-sources</phase>
                         <goals><goal>stop</goal></goals>
                     </execution>
                 </executions>
@@ -352,7 +352,7 @@
                     <password>${codegen.db.password}</password>
                     <schemas>
                         <schema>wallet</schema>
-                        <schema>eventlog</schema>
+                        <schema>wallet_eventlog</schema>
                     </schemas>
                     <locations>
                         <location>filesystem:src/main/resources/db/migration</location>

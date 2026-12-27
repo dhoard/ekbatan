@@ -26,7 +26,7 @@ The Gradle siblings use [`dev.monosoul.jooq-docker`](https://github.com/monosoul
 | `initialize` | `io.fabric8:docker-maven-plugin` | Starts an ephemeral `postgres:16` container on port 15432. |
 | `initialize` | `org.flywaydb:flyway-maven-plugin` | Runs `src/main/resources/db/migration/*.sql` against that container. |
 | `generate-sources` | `org.jooq:jooq-codegen-maven` | Introspects the migrated schema and writes generated Java classes to `target/generated-sources/jooq`. |
-| `prepare-package` | `io.fabric8:docker-maven-plugin` | Stops + removes the container. |
+| `process-sources` | `io.fabric8:docker-maven-plugin` | Stops + removes the container, right after code generation. |
 
 Why this chain instead of [`testcontainers-jooq-codegen-maven-plugin`](https://github.com/testcontainers/testcontainers-jooq-codegen-maven-plugin): the testcontainers plugin hasn't shipped a commit since April 2024 and is still pre-1.0; fabric8 + flyway + jooq are independently maintained and on regular release cadence.
 
