@@ -19,24 +19,34 @@ The `(6)` on `DATETIME` is the fractional-second precision — match Postgres's 
 
 ## Migration order
 
-MariaDB has no schemas, so `eventlog` is its own database — created by the first migration. The connecting user usually only has rights on the main database, so cross-database `GRANT`s must come from an init script (which runs as root before Flyway connects).
+MariaDB has no schemas, so the event tables get a database of their own beside yours, created by the first migration. That database belongs to the whole server, so name it after your service (`wallet_eventlog` on this page) and give the config the same name:
+
+```yaml
+ekbatan:
+  sharding:
+    eventlog-schema: wallet_eventlog
+```
+
+Every service on the server needs its own (`wallet_eventlog`, `orders_eventlog`, ...): two services with the same name share one `events` and one `event_notifications` table, and each one's jobs pick up the other's rows. Left out, the name is `eventlog`. See [The schema's name](tables/events.md#the-schemas-name).
+
+The connecting user usually only has rights on the main database, so its `GRANT` on the event tables' database comes from an init script (which runs as root before Flyway connects).
 
 ```
 src/main/resources/
-  mariadb_init.sql                                -- root-only GRANTs; mounted into the container at startup
+  mariadb_init.sql                                -- root-only GRANT on wallet_eventlog; mounted at startup
   db/migration/
-    V0000__create_eventlog_database.sql           -- CREATE DATABASE IF NOT EXISTS eventlog;
-    V0001__eventlog.sql                           -- events + event_notifications + indexes (in eventlog.*)
+    V0000__create_eventlog_database.sql           -- CREATE DATABASE IF NOT EXISTS wallet_eventlog;
+    V0001__eventlog.sql                           -- events + event_notifications + indexes (in wallet_eventlog.*)
     V0002__scheduled_tasks.sql                    -- only if you use ekbatan-distributed-jobs
     V0003__<domain>.sql                           -- your domain tables
 ```
 
 ### `mariadb_init.sql`
 
-Grants the connecting user cross-database privileges. The container runs every `.sql` in `/docker-entrypoint-initdb.d/` as root before becoming ready — that's the only place this can live (Flyway connects as the named user, which can't grant itself anything).
+Grants the connecting user the event tables' database. The container runs every `.sql` in `/docker-entrypoint-initdb.d/` as root before becoming ready — that's the only place this can live (Flyway connects as the named user, which can't grant itself anything).
 
 ```sql
-GRANT ALL PRIVILEGES ON *.* TO 'wallet'@'%';
+GRANT ALL PRIVILEGES ON wallet_eventlog.* TO 'wallet'@'%';
 FLUSH PRIVILEGES;
 ```
 
@@ -54,17 +64,17 @@ See [Schema vs database](multi-database.md#schema-vs-database) for the full idio
 ### `V0000__create_eventlog_database.sql`
 
 ```sql
-CREATE DATABASE IF NOT EXISTS eventlog;
+CREATE DATABASE IF NOT EXISTS wallet_eventlog;
 ```
 
-This runs as the named user. It only works because the init script above granted that user cross-database rights.
+This runs as the named user. It only works because the init script above granted that user the database.
 
 ## Framework tables
 
-### `eventlog.events` (always required)
+### `events` (always required)
 
 ```sql
-CREATE TABLE eventlog.events (
+CREATE TABLE wallet_eventlog.events (
     id              UUID         PRIMARY KEY,
     namespace       VARCHAR(255) NOT NULL,
     action_id       UUID         NOT NULL,
@@ -80,17 +90,17 @@ CREATE TABLE eventlog.events (
     delivered       BOOLEAN      NOT NULL
 );
 
-CREATE INDEX idx_events_action_id ON eventlog.events(action_id);
+CREATE INDEX idx_events_action_id ON wallet_eventlog.events(action_id);
 
 -- No `WHERE delivered = FALSE` partial index — MariaDB doesn't support partial indexes.
 -- Keep the fan-out predicate columns in the full index instead.
-CREATE INDEX events_pending_fanout ON eventlog.events (delivered, event_type, event_date);
+CREATE INDEX events_pending_fanout ON wallet_eventlog.events (delivered, event_type, event_date);
 ```
 
-### `eventlog.event_notifications` (only with `ekbatan-events-local-event-handler`)
+### `event_notifications` (only with `ekbatan-events-local-event-handler`)
 
 ```sql
-CREATE TABLE eventlog.event_notifications (
+CREATE TABLE wallet_eventlog.event_notifications (
     id              UUID         PRIMARY KEY,
     event_id        UUID         NOT NULL,
     handler_name    VARCHAR(255) NOT NULL,
@@ -113,12 +123,14 @@ CREATE TABLE eventlog.event_notifications (
     UNIQUE (event_id, handler_name)
 );
 
-CREATE INDEX event_notifications_due ON eventlog.event_notifications (next_retry_at);
+CREATE INDEX event_notifications_due ON wallet_eventlog.event_notifications (state, next_retry_at);
 ```
+
+`state` comes first so the search for due rows skips the finished ones; [Indexes](tables/event-notifications.md#indexes) has the numbers.
 
 ### `scheduled_tasks` (only with `ekbatan-distributed-jobs`)
 
-db-scheduler's required table, with the `DATETIME(6)` time columns of [its current schema](https://github.com/kagkarlsson/db-scheduler/blob/master/db-scheduler/src/test/resources/mariadb_tables.sql), which `JobRegistry` writes in UTC. Not `TIMESTAMP(6)`, as older copies have: it ends in 2106 (in January 2038 before MariaDB 11.5) and refuses the year 2500 that db-scheduler writes as "never". To move an existing table, see [upgrading a `TIMESTAMP(6)` table](tables/scheduled-tasks.md#upgrading-a-timestamp6-table). MySQL and MariaDB share the same DDL here.
+db-scheduler's required table, with the `DATETIME(6)` time columns of [its current schema](https://github.com/kagkarlsson/db-scheduler/blob/master/db-scheduler/src/test/resources/mariadb_tables.sql), which `JobRegistry` writes in UTC. Not `TIMESTAMP(6)`, as older copies have: it ends in 2106 (in January 2038 before MariaDB 11.5) and refuses the year 2500 that db-scheduler writes as "never". To move an existing table, see [Upgrading](../upgrading.md#scheduled_tasks-on-mysql-and-mariadb-timestamp6-becomes-datetime6). MySQL and MariaDB share the same DDL here. It goes in the app's own database. Services that share one database each need a database of their own for it: see [Services sharing one database](tables/scheduled-tasks.md#services-sharing-one-database).
 
 ```sql
 create table scheduled_tasks (
@@ -193,7 +205,7 @@ jooq {
 
 tasks {
     generateJooqClasses {
-        // Only generate for the main 'wallet' database; the eventlog tables are accessed
+        // Only generate for the main 'wallet' database; the event tables (`wallet_eventlog`) are accessed
         // through the framework's own field constants — no codegen for them needed.
         schemas.set(listOf("wallet"))
         basePackageName.set("io.example.<your_app>.generated.jooq")
@@ -244,7 +256,7 @@ dependencies {
 - **`JSON`, not `JSONB`** — MariaDB has no JSONB. Use `JSONObjectNodeConverter` / `JSONArrayNodeConverter` (without the `B`). MariaDB stores `JSON` as `LONGTEXT` with a CHECK constraint internally; the JDBC driver reports it accordingly, so codegen sees `CLOB`, not `JSON`. Match the column by name and add `withName("JSON")` to rewrite the generated type - `withIncludeTypes("(?i:JSON)")` never matches, and `(?i:JSON|LONGTEXT)` matches but fails to compile. See [multi-database.md → Why MariaDB JSON columns still need a converter](multi-database.md#why-mariadb-json-columns-still-need-a-converter).
 - **No partial indexes.** Drop the `WHERE delivered = FALSE` and `WHERE state IN (…)` clauses from the Postgres migrations when porting, and put the predicate columns in the full indexes instead, e.g. `(delivered, event_type, event_date)` for fan-out.
 - **`DATETIME(6)`, not `TIMESTAMP`.** App-written columns use `DATETIME(6)` (6-digit fractional seconds, no implicit `ON UPDATE` semantics). `TIMESTAMP` has a different value range and quirks around `NULL` / `DEFAULT CURRENT_TIMESTAMP` — reserve it for db-scheduler's table.
-- **eventlog as a separate database.** Two consequences: a `V0000__create_eventlog_database.sql` migration, and an init script that grants the connecting user cross-database rights. Don't try to put `GRANT` statements in Flyway migrations — Flyway connects as the named user, which can't grant itself anything.
+- **The event tables in a database of their own.** Three consequences: a `V0000__create_eventlog_database.sql` migration, an init script that grants the connecting user that database, and a name of its own for each service on the server (`wallet_eventlog`, set as `ekbatan.sharding.eventlog-schema`). Don't try to put `GRANT` statements in Flyway migrations — Flyway connects as the named user, which can't grant itself anything.
 - **Keep the server in UTC.** `withEnv("TZ", "UTC")` on the container. Ekbatan's `DATETIME(6)` values come out right on a server in any time zone, since `InstantConverter` writes and reads them as UTC; the server's own clock does not. On a server outside UTC, `NOW()` and `CURRENT_TIMESTAMP` in your SQL read local time, hours away from the values Ekbatan wrote. Where the server's zone can't be changed, set each connection's under [`data-source-properties`](connecting.md#data-source-properties): `sessionVariables: "time_zone='+00:00'"`, in the same list as any other session variable (`innodb_lock_wait_timeout=10,time_zone='+00:00'`). Not `serverTimezone`: MariaDB Connector/J 3.x has no such setting and ignores it.
 
 ## See also

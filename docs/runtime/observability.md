@@ -79,7 +79,7 @@ Metrics come from the **local event handler** only. `ekbatan-core` emits spans b
 | `expired_preflight` | Row was already past `retentionWindow` when the batch was claimed — the handler was never invoked |
 | `expired_postfailure` | Handler threw, and the proposed retry would land past the deadline |
 
-`ekbatan.events.handler.duration` uses a deliberately narrower `outcome`: just `succeeded` or `failed`. At the moment a handler returns, the only known fact is whether it threw — whether that failure becomes a retry or an expiry is decided afterwards, against the post-invocation clock. `expired_preflight` never appears in the histogram at all, because no handler ran.
+`ekbatan.events.handler.duration` uses a deliberately narrower `outcome`: `succeeded`, `failed`, or `timed_out`. At the moment a handler returns, the only known fact is whether it threw — whether that failure becomes a retry or an expiry is decided afterwards, against the post-invocation clock. `timed_out` is a call that ran past its [time limit](../events/local-event-handler.md#handler-time-limit); it is recorded when the job stops waiting, with the time it waited, and nothing more is recorded when the call ends later. Its notification counts as `failed_retry` or `expired_postfailure` in `ekbatan.events.handled`, like a handler that threw. `expired_preflight` never appears in the histogram at all, because no handler ran.
 
 ### What to alert on
 

@@ -142,7 +142,7 @@ public class TransferInitiatedEventHandler implements EventHandler<TransferIniti
 
 The handler runs only after `InitiateTransferAction` has committed. `CompleteTransferAction` therefore gets its own clean transaction, its own retry policy, and its own outbox rows.
 
-With a broker topology, the shape is the same. Debezium streams `TransferInitiatedEvent` to Kafka or Pulsar, a consumer receives it after the source commit is durable, and that consumer starts the next local step in its own transaction.
+With a broker topology, the shape is the same. Debezium streams `TransferInitiatedEvent` to Kafka (other brokers such as Pulsar are expected to work but not tested), a consumer receives it after the source commit is durable, and that consumer starts the next local step in its own transaction.
 
 ## Design rules
 

@@ -12,7 +12,7 @@ For the Gradle-flavored version of this page, see [docs/gradle/jooq-codegen.md](
 │  initialize:     1. docker-maven-plugin    pulls image + starts container│
 │                  2. flyway-maven-plugin    runs Flyway migrations      │
 │  generate-sources: 3. jooq-codegen-maven   connects, introspects, emits│
-│  prepare-package: 4. docker-maven-plugin   stops + removes container   │
+│  process-sources: 4. docker-maven-plugin   stops + removes container   │
 │                                                                        │
 └────────────────────────────────────────────────────────────────────────┘
 
@@ -27,7 +27,7 @@ For the Gradle-flavored version of this page, see [docs/gradle/jooq-codegen.md](
 | `initialize` | `io.fabric8:docker-maven-plugin` | Starts an ephemeral DB container on a host port. |
 | `initialize` | `org.flywaydb:flyway-maven-plugin` | Runs your `src/main/resources/db/migration/*.sql` against that container. |
 | `generate-sources` | `org.jooq:jooq-codegen-maven` | Introspects the migrated schema and writes Java classes to `target/generated-sources/jooq/`. |
-| `prepare-package` | `io.fabric8:docker-maven-plugin` | Stops + removes the container. |
+| `process-sources` | `io.fabric8:docker-maven-plugin` | Stops + removes the container, right after code generation. |
 
 Plugins in the same lifecycle phase run in **declaration order in the POM**. The order above (docker `start`, then flyway `migrate`, then jooq `generate`) is what gets you a migrated schema before codegen runs.
 
@@ -132,7 +132,7 @@ The testcontainers community plugin bundles all three concerns the same way the 
                 </execution>
                 <execution>
                     <id>stop-codegen-postgres</id>
-                    <phase>prepare-package</phase>
+                    <phase>process-sources</phase>
                     <goals><goal>stop</goal></goals>
                 </execution>
             </executions>
@@ -284,7 +284,7 @@ The container block:
 </plugin>
 ```
 
-The Flyway plugin needs cross-database `GRANT`s for the connecting user (so it can `CREATE DATABASE IF NOT EXISTS eventlog` from your `V0000__create_eventlog_database.sql`). Mount the init script into the container:
+The Flyway plugin's connecting user needs a `GRANT` on the event tables' database (so it can run `CREATE DATABASE IF NOT EXISTS wallet_eventlog` from your `V0000__create_eventlog_database.sql`; the database is named after your service, see [MariaDB setup](../database/mariadb.md#migration-order)). Mount the init script into the container:
 
 ```xml
 <run>
@@ -382,13 +382,13 @@ For the dialect-level explanation — *why* each forced type is the way it is �
 
 ## Container init scripts (MariaDB/MySQL)
 
-If your `V0000__create_eventlog_database.sql` does a cross-database `CREATE DATABASE eventlog`, the connecting user needs the privilege. The fabric8 plugin's codegen container connects as `root` (per the `MARIADB_ROOT_PASSWORD` / `MYSQL_ROOT_PASSWORD` env vars in the example), so codegen works. **Test containers** spun up by Testcontainers in your `@Test` classes typically connect as a less-privileged user and need an init script that grants the privilege before that user logs in.
+Your `V0000__create_eventlog_database.sql` creates the event tables' database (`CREATE DATABASE IF NOT EXISTS wallet_eventlog`, named after your service), so the connecting user needs rights on it. The fabric8 plugin's codegen container connects as `root` (per the `MARIADB_ROOT_PASSWORD` / `MYSQL_ROOT_PASSWORD` env vars in the example), so codegen works. **Test containers** spun up by Testcontainers in your `@Test` classes typically connect as a less-privileged user and need an init script that grants the privilege before that user logs in.
 
 Put the script in `src/main/resources/<dialect>_init.sql`:
 
 ```sql
 -- mariadb_init.sql
-GRANT ALL PRIVILEGES ON *.* TO 'wallet'@'%';
+GRANT ALL PRIVILEGES ON wallet_eventlog.* TO 'wallet'@'%';
 FLUSH PRIVILEGES;
 ```
 
@@ -480,7 +480,7 @@ The codegen step is *incremental* — both fabric8 (skips the container restart 
 ./mvnw generate-sources
 ```
 
-If the container is still running from a previous build (`docker ps | grep codegen`), `./mvnw clean` doesn't stop it. Either let the `prepare-package` stop step run (`./mvnw verify`), or `docker stop <alias>` it manually. A stale container with the *old* schema is the most common cause of "I just added a column, where is it" confusion.
+If the container is still running from a previous build (`docker ps | grep codegen`), `./mvnw clean` doesn't stop it. Either let the `process-sources` stop step run (`./mvnw compile` or any later phase), or `docker stop <alias>` it manually. A stale container with the *old* schema is the most common cause of "I just added a column, where is it" confusion.
 
 ### MariaDB / MySQL: `Access denied for user 'wallet'` during Flyway
 

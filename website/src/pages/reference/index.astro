@@ -67,6 +67,13 @@ const groups = [
             { href: "/reference/jobs/distributed-jobs/", title: "Distributed jobs", blurb: "@EkbatanDistributedJob, db-scheduler facade, cluster-exclusive runs.", status: "ready" },
             { href: "/reference/events/local-event-handler/", title: "Local event handler", blurb: "EventFanoutJob + EventHandlingJob, in-process dispatch.", status: "ready" },
             { href: "/reference/events/streaming/", title: "Streaming (Debezium)", blurb: "OutboxToAvro / OutboxToProtobuf SMTs, topic routing.", status: "ready" },
+            { href: "/reference/events/types-across-ports/", title: "Types across ports", blurb: "What arrives unchanged between Java, Python and Rust, and what changes.", status: "ready" },
+        ],
+    },
+    {
+        title: "Upgrading",
+        entries: [
+            { href: "/reference/upgrading/", title: "Upgrading", blurb: "What to change when an app moves from an older Ekbatan version.", status: "ready" },
         ],
     },
 ] as const;

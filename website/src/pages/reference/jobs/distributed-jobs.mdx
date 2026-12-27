@@ -116,6 +116,18 @@ The `TIMESTAMP WITH TIME ZONE` column is db-scheduler's choice (this is the one 
 
 Reference migrations live in the integration tests: [PostgreSQL](https://github.com/ekbatan-io/ekbatan/blob/main/ekbatan-integration-tests/distributed-jobs-pg/src/test/resources/db/migration/V0001__create_scheduled_tasks.sql), [MySQL](https://github.com/ekbatan-io/ekbatan/blob/main/ekbatan-integration-tests/distributed-jobs-mysql/src/test/resources/db/migration/V0001__create_scheduled_tasks.sql) and [MariaDB](https://github.com/ekbatan-io/ekbatan/blob/main/ekbatan-integration-tests/distributed-jobs-mariadb/src/test/resources/db/migration/V0001__create_scheduled_tasks.sql).
 
+### Services sharing one database
+
+Every service needs a jobs table of its own. Left out, the table is `scheduled_tasks` wherever the jobs connection looks by default: on PostgreSQL its `search_path` (normally `public`), on MySQL and MariaDB the database in its URL. Services that share one database, such as several services in one PostgreSQL database, each in its own schema, would share it: Ekbatan's event jobs have the same names in every service, so only the service that started first runs them, and each scheduler deletes the rows of the other service's jobs after 14 days. Give each one a schema of its own for the table, created by its own migration:
+
+```yaml
+ekbatan:
+  jobs:
+    schema: orders_jobs
+```
+
+In code: `schema("orders_jobs")` on the `JobRegistry` builder. The table is then `orders_jobs.scheduled_tasks` (on MySQL and MariaDB, `orders_jobs` is a database), for every job of the service. The rule for the name, the migration, and how to move an existing table: [Services sharing one database](/reference/tables/scheduled-tasks/#services-sharing-one-database).
+
 ## Wiring without DI
 
 `JobRegistry` is a builder facade over a single db-scheduler `Scheduler`:
@@ -207,6 +219,8 @@ JobRegistry.jobRegistry()
 The heartbeat is written by db-scheduler's housekeeper thread, not by the thread running your job, so a long-running `execute()` is not itself at risk of being declared dead. It takes the housekeeper stalling - a long GC pause, a saturated pool, a database that won't accept the write.
 
 > **`shutdown-max-wait` is doubled.** db-scheduler applies it to each of its two shutdown phases - waiting politely, then waiting again after interrupting - and logs "Will wait up to 2x". On the 30-minute default that is up to an hour, which is usually worth lowering in tests. An execution still running when it expires is abandoned, leaving its row picked with a frozen heartbeat, so it is recovered later by the same path as a crash.
+>
+> **When the stop interrupts your job, return - and leave the interrupt flag cleared.** Don't put it back with `Thread.currentThread().interrupt()` before returning, as the usual Java habit has it. db-scheduler records the run's end on the same thread, and a leftover flag closes the connection under that write: db-scheduler logs that it could not record the end, and the row can stay picked until it is declared dead.
 
 `JobRegistry.start()` is wired to your DI container's lifecycle (Spring `initMethod`/`destroyMethod`, Quarkus `@Observes StartupEvent`/`ShutdownEvent`, Micronaut `ApplicationEventListener<StartupEvent>`).
 
@@ -225,7 +239,7 @@ JobRegistry.jobRegistry()
 ```
 
 
-The `ekbatan.jobs.*` properties also accept camelCase aliases: `polling-interval` / `pollingInterval`, `heartbeat-interval` / `heartbeatInterval`, and `shutdown-max-wait` / `shutdownMaxWait`.
+The `ekbatan.jobs.*` properties also accept camelCase aliases: `polling-interval` / `pollingInterval`, `heartbeat-interval` / `heartbeatInterval`, and `shutdown-max-wait` / `shutdownMaxWait`. `schema` has one spelling.
 
 ## Use a dedicated connection pool
 

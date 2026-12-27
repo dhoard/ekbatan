@@ -247,6 +247,12 @@ Make sure `snakeyaml` is on the runtime classpath — Micronaut's `inspectRuntim
 
 Every value there is treated as a secret and never printed, and `username` and `password` may be left out when the login needs none. Every field, the rules, and each way to log in: [Connecting to the database](../database/connecting.md).
 
+**Where the event tables live.** `ekbatan.sharding.eventlog-schema` names the schema that holds `events` and `event_notifications`; `eventlog` when left out. On MySQL and MariaDB every service on a server needs its own, such as `wallet_eventlog`. See [The schema's name](../database/tables/events.md#the-schemas-name).
+
+**Where the jobs table lives.** `ekbatan.jobs.schema` names the schema (on MySQL and MariaDB, the database) that holds `scheduled_tasks`; left out, the table is used without a schema, wherever the jobs connection looks by default. Services that share one database each need their own. See [Services sharing one database](../database/tables/scheduled-tasks.md#services-sharing-one-database).
+
+**One Ekbatan app per process.** A configuration file has one `ekbatan` section, and it can't hold several apps. The integration builds one app from it: one registry, one executor, one set of jobs. Modules that share a database and a namespace are one app, run by that one executor. A module that needs a database or a namespace of its own is a second service: it reads its own configuration file in its own process. Nothing checks this.
+
 ### 5. Use it
 
 ```java
@@ -270,6 +276,28 @@ public class WalletController {
 Repositories are also Micronaut beans — inject any `@EkbatanRepository`-annotated class anywhere.
 
 ---
+
+### 6. Replace one of Ekbatan's beans (optional)
+
+Declare a bean of the same type and Ekbatan uses yours instead of its own; nothing else to add. A fixed clock for tests, for example:
+
+```java
+@Factory
+public class FixedClock {
+
+    @Bean
+    @Singleton
+    Clock clock() {
+        return Clock.fixed(Instant.parse("2030-01-02T03:04:05Z"), ZoneOffset.UTC);
+    }
+}
+```
+
+Every action, and Ekbatan's own jobs, now read that clock. The same works for `ShardingConfig`, `JobsConfig`, `LocalEventHandlerConfig`, `DatabaseRegistry`, `Clock`, `JsonMapper`, `RepositoryRegistry`, `ActionRegistry`, `ActionExecutor`, `JobRegistry`, `EventHandlerRegistry`, `EventFanoutJob` and `EventHandlingJob`. Your own `ShardingConfig` also means the `ekbatan.sharding.*` keys are no longer read.
+
+To replace the connection pool the jobs use, name your `ConnectionProvider` `ekbatanJobsConnectionProvider` (`@Named("ekbatanJobsConnectionProvider")`). A `ConnectionProvider` of yours without that name leaves the jobs' pool alone.
+
+(How: Ekbatan's beans are `@Secondary`, so yours wins. The two event jobs are left out entirely when you declare your own, because the job registry collects every job it finds.)
 
 ## How the integration works
 
@@ -471,7 +499,7 @@ For broader native-image considerations, see [docs/runtime/native-image.md](../r
 
 ### Optional knobs
 
-Same `ekbatan.namespace` / `ekbatan.local-event-handler.*` / `ekbatan.jobs.*` properties as Spring/Quarkus. Both kebab-case and camelCase keys are accepted before binding. This includes root names (`local-event-handler` / `localEventHandler`), leaf names (`fanout-poll-delay` / `fanoutPollDelay`, `polling-interval` / `pollingInterval`), and shard datasource slots (`jobs-config` / `jobsConfig`, `lock-config` / `lockConfig`). Java lookups through `configFor(...)` must use camelCase: `configFor("jobsConfig")`, `configFor("lockConfig")`.
+Same `ekbatan.namespace` / `ekbatan.sharding.eventlog-schema` / `ekbatan.local-event-handler.*` / `ekbatan.jobs.*` properties as Spring/Quarkus. Both kebab-case and camelCase keys are accepted before binding. This includes root names (`local-event-handler` / `localEventHandler`), leaf names (`fanout-poll-delay` / `fanoutPollDelay`, `polling-interval` / `pollingInterval`), and shard datasource slots (`jobs-config` / `jobsConfig`, `lock-config` / `lockConfig`). Java lookups through `configFor(...)` must use camelCase: `configFor("jobsConfig")`, `configFor("lockConfig")`.
 
 Every duration is ISO-8601 (`PT0.2S`, `PT10S`, `P7D`); shorthand such as `10s` and bare numbers are refused at startup. See [Durations](../database/connecting.md#durations).
 

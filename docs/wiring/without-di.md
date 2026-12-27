@@ -313,7 +313,10 @@ The 9 blocks are arranged so you can drop any **optional** piece by deleting a s
 - **No event handlers?** Drop block 6 and drop the `eventFanoutJob()` / `eventHandlingJob()` registrations in block 8. The `ActionExecutor` keeps writing events with `delivered=false`; without the fan-out job they simply sit in the outbox unread, which is the intended state for deployments that consume the outbox externally (e.g. via Debezium/Kafka).
 - **No background jobs at all?** Drop block 8 entirely. (Drop block 6 too — without the jobs there's no dispatch.)
 - **No sharding?** That's already what's shown above. The `DatabaseRegistry` has one entry; the framework treats this as the default shard with zero overhead.
+- **Event tables under another name?** Add `withEventlogSchema("orders_eventlog")` to the `DatabaseRegistry` builder in block 3; `eventlog` when left out. On MySQL and MariaDB every service on a server needs its own name. See [The schema's name](../database/tables/events.md#the-schemas-name).
 - **Multiple shards?** Repeat block 3 with extra `TransactionManager`s and `withDatabase(...)` calls. Set `withDefaultDatabase(...)` to control the fallback shard. Switch repositories to `EmbeddedBitsShardingStrategy` (or your own custom strategy). See [Sharding](../database/sharding.md).
+
+**One Ekbatan app per process.** Build one registry and one executor, and run one set of jobs on them. Modules that share a database and a namespace are one app, run by that one executor. A module that needs a database or a namespace of its own is a second service, in its own process with its own configuration. Nothing checks this.
 
 ## Same thing with less code
 

@@ -95,7 +95,7 @@ CREATE INDEX event_notifications_due
 
 ### `scheduled_tasks` (only with `ekbatan-distributed-jobs`)
 
-db-scheduler's required table — verbatim from [its repo](https://github.com/kagkarlsson/db-scheduler/blob/master/db-scheduler/src/test/resources/postgresql_tables.sql). This is the one place the framework steps off the always-`TIMESTAMP` rule — db-scheduler owns the table and uses `timestamp with time zone`.
+db-scheduler's required table — verbatim from [its repo](https://github.com/kagkarlsson/db-scheduler/blob/master/db-scheduler/src/test/resources/postgresql_tables.sql). This is the one place the framework steps off the always-`TIMESTAMP` rule — db-scheduler owns the table and uses `timestamp with time zone`. It goes in the connection's default schema, normally `public`. Several services sharing one database each need a schema of their own for it: see [Services sharing one database](tables/scheduled-tasks.md#services-sharing-one-database).
 
 ```sql
 create table scheduled_tasks (

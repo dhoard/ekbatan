@@ -116,7 +116,7 @@ ekbatan.{namespace}.event.{EventType}             — specific event type
 
 > **Hyphens are not allowed.** A service name is the natural thing to put here and service names are conventionally hyphenated, so this catches people out — but the namespace is used as a *schema package*, and protobuf's grammar is `ident = letter { letter | decimalDigit | "_" }`. `package my-service;` is a syntax error, not a style preference: protoc reports `Expected ";"`. Write `my_service`. The rule is enforced up front rather than silently rewriting the value, because rewriting would change both your topic names and the `namespace` column on every outbox row without you asking.
 >
-> *Changed in `1.0.0`:* previously any non-blank string was accepted. A hyphenated namespace now fails at startup. Note that changing it also changes your topic names, and existing outbox rows keep the old value.
+> Upgrading from before 1.0.0: see [Upgrading](/reference/upgrading/#the-namespace-is-dot-separated-identifiers).
 
 Example with `namespace = "com.example.finance"`:
 
@@ -129,6 +129,8 @@ ekbatan.com.example.finance.event.WalletCreatedEvent
 `{EventType}` is the event class's simple name. The default outbox persister rejects simple-name collisions within one service, so topic routing stays package-move friendly without silently merging two different event classes.
 
 Three levels support three consumption patterns: *"give me everything from this service"* (raw), *"give me all events for this model"* (model), *"give me this specific event type"* (event).
+
+Debezium names its own topic after the table: `<topic.prefix>.eventlog.events`. With [`ekbatan.sharding.eventlog-schema`](/reference/tables/events/#the-schemas-name) set, the connector's include lists name that schema instead (`schema.include.list=orders_eventlog` and `table.include.list=orders_eventlog.events`; on MySQL and MariaDB, `database.include.list=orders_eventlog`), and the topic becomes `<topic.prefix>.orders_eventlog.events`.
 
 ## The router (optional but useful)
 
@@ -187,12 +189,7 @@ Each transform takes five properties. The two schema properties are mandatory; t
 | `event.type.field` | ✔ | ✔ | `event_type` | Outbox **column** holding the event-type discriminator. |
 | `namespace.field` | ✔ | ✔ | `namespace` | Outbox **column** holding the namespace; with the event type it selects the schema. |
 
-> **Changed in `1.0.0`.** These four were `payloadSchemas`, `actionEventSchema`,
-> `payloadDescriptors` and `actionEventDescriptor` - camelCase among otherwise dotted keys, so
-> every option now follows Kafka's own convention and there is no per-option spelling to remember.
-> Rename them in your connector configuration; the old spellings are not accepted, and Connect
-> ignores an unrecognised key rather than rejecting it, so a missed rename shows up as the option
-> silently having no effect.
+> Upgrading from before 1.0.0: see [Upgrading](/reference/upgrading/#the-transform-options-are-dotted).
 
 The transform class names are `io.ekbatan.events.streaming.debeziumsmt.avro.OutboxToAvroTransform` and `io.ekbatan.events.streaming.debeziumsmt.protobuf.OutboxToProtobufTransform`.
 
@@ -226,13 +223,13 @@ key.converter=org.apache.kafka.connect.storage.StringConverter
 
 Three things follow from spelling the name out in full, and each fixes something that used to be silently wrong.
 
-**The namespace is part of the key**, so two services sharing one `eventlog.events` table — the reason the `namespace` column exists — can each define `OrderCreated` with different shapes. Keyed on the event type alone, one of them was encoded with the other's schema, and silently succeeded whenever the two happened to be field-compatible. There is no bare `EventType` wildcard: it would quietly match namespaces it was never meant to.
+**The namespace is part of the key**, so two services whose events pass through one connector can each define `OrderCreated` with different shapes. Each service keeps its own events table; on one MySQL or MariaDB server that means a name of its own for each, such as `orders_eventlog` and `wallet_eventlog` ([The schema's name](/reference/tables/events/#the-schemas-name)), and one connector may read both. Keyed on the event type alone, one of them was encoded with the other's schema, and silently succeeded whenever the two happened to be field-compatible. There is no bare `EventType` wildcard: it would quietly match namespaces it was never meant to.
 
 **Protobuf messages are resolved by fully-qualified name.** A `.desc` built with `--include_imports` contains every imported file too, so a library message sharing a short name could be picked instead. A qualified name matches at most one message, so the ambiguity cannot arise rather than merely being detected.
 
 **The key, the name searched for, and the name in any error message are the same string** — so a failure can be diffed against your config by eye.
 
-> **Changed in `1.0.0`.** Keys were previously the bare event type (`WalletCreatedEvent:/path`). Add the namespace and format segment, and move your schema's `namespace` / `package` to `<namespace>.avro` or `<namespace>.proto`. That relocation is worth having on its own: generated payload classes then live in their own package and cannot collide with your application's classes. Note the namespace must be [dot-separated identifiers](#topic-naming) — no hyphens.
+> Upgrading from before 1.0.0: see [Upgrading](/reference/upgrading/#payload-schema-keys-name-the-namespace).
 
 Note the two naming styles: the schema properties are camelCase and the column properties are dotted. That is an inconsistency in the SMT's own `ConfigDef`, not a typo here.
 
@@ -249,7 +246,7 @@ The rule is that **the schema decides the type**, and a value that does not fit 
 | Value's type disagrees with the schema | `DataException` naming the field, e.g. `Field 'WalletDeposit.count' is declared LONG so it needs a number, but the payload has a STRING` |
 | `["null", T]` - Avro's spelling of "optional" | Decided by the schema alone: `null` to the null branch, otherwise `T` |
 | A union with several non-null branches | The branch that converts *and* accounts for the most of the JSON's keys; ties break toward the tighter schema, then declaration order with a WARN |
-| `decimal`, `timestamp-millis`/`-micros`/`-nanos`, `date`, `uuid` | Handled as those types. A decimal too precise for the schema's scale fails rather than rounding silently |
+| `decimal`, `timestamp-millis`/`-micros`/`-nanos`, `date`, `uuid` | Handled as those types. A decimal gets every digit of the payload's number; one too precise for the schema's scale fails rather than rounding silently |
 | A timestamp given as a **number** | Taken to be already in the unit the schema declares - no scaling. `1700000000000` in a `timestamp-micros` field is read as 1.7 million microseconds, i.e. January 1970, not November 2023. A number carries no unit, so nothing can detect the mistake. Emit an ISO-8601 string when in doubt: a `java.time.Instant` serializes to one by default, and the string path converts to whichever unit the field declares |
 | Field absent from the JSON | Its schema default, or `DataException` if it has none |
 | Field present in the JSON but not in the schema | Dropped, with a WARN logged once - so an additive change to an event class cannot take the pipeline down, but the drift is visible |
@@ -273,7 +270,7 @@ For Avro this is true because the SMT emits **single-object encoding**: a two-by
 
 A reader that holds only a schema and finds the class by its name never touches `ActionEvent` first; list `io.ekbatan.events.streaming.actionevent.avro` in the same property for it.
 
-> **Upgrading from `1.0.0` or earlier — Avro only.** The SMT previously emitted bare Avro binary with no framing, which `fromByteBuffer` cannot read at all; it fails with `BadHeaderException: Not enough header bytes`. Anyone who worked around that by hand-rolling a `SpecificDatumReader` over a `binaryDecoder` should now delete that code and call `fromByteBuffer`. Messages gain 10 bytes each. Protobuf is unaffected — `parseFrom` always worked.
+> Upgrading from 1.0.0 or earlier: see [Upgrading](/reference/upgrading/#avro-messages-are-framed).
 
 The fingerprint is a bonus worth knowing about: it identifies *which* schema wrote each message, so a consumer holding several versions can resolve the right one via a `SchemaStore` rather than guessing. Note that Avro's parsing canonical form ignores logical types, so the `timestamp-micros` declaration above does not change the fingerprint and does not divide old readers from new.
 
@@ -291,7 +288,7 @@ This matters more than it looks. These fields used to be a bare `long` / `int64`
 
 Both are microsecond resolution, because that is what the source holds: `TIMESTAMP` on PostgreSQL and `DATETIME(6)` on MySQL and MariaDB are all six fractional digits. Protobuf's `Timestamp` has a nanosecond field, so its last three digits are always zero. Avro is deliberately **not** `timestamp-nanos`: that logical type only arrived in Avro 1.12, so consumers on 1.11 would silently fall back to a bare long — reintroducing the exact ambiguity — and it would advertise precision no supported database can store.
 
-> **Upgrading from `1.0.0` or earlier.** This is a breaking change to the published wire contract, taken deliberately before `1.0.0` froze it. Avro consumers are unaffected on the wire — a logical type annotates its underlying primitive, so the bytes are unchanged and an old schema still decodes them — but regenerating gives `Instant` where you had `long`. Protobuf consumers **must** regenerate: a message field is length-delimited where an `int64` is a varint, so old and new cannot read each other's bytes.
+> Upgrading from 1.0.0 or earlier: see [Upgrading](/reference/upgrading/#envelope-timestamps-are-date-types).
 
 Timestamps *inside* `payload` are a separate matter and were never ambiguous: Jackson 3 writes `java.time` values as ISO-8601 strings by default. If your application enables `WRITE_DATES_AS_TIMESTAMPS` on the `ObjectMapper` it hands to `ActionExecutor`, its payload timestamps become bare numbers again, with all of the ambiguity described above — the framework has no opinion there, and does not override the mapper you supply.
 
@@ -354,6 +351,27 @@ errors.deadletterqueue.topic.replication.factor=3
 
 For vanilla Apache Kafka Connect source connectors, treat Connect logs/metrics plus the durable outbox table as the recovery path, and put DLQ/retry handling in the downstream router or consumers where messages already exist in Kafka.
 
+## Numbers arrive exactly
+
+Every number in `payload` and `action_params` reaches the consumer with all its digits, when the field that receives it can hold them:
+
+| Path | What arrives |
+|---|---|
+| JSON (Variant A) | Debezium sends `payload` and `action_params` as JSON text, every digit included. Read that text with a mapper that has `DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS` enabled: a plain `new ObjectMapper()` reads `120.50` as the double `120.5`. |
+| Avro | The SMT reads the payload with every digit. A `decimal` field gets the exact value; one too precise for the field's scale fails instead of rounding. |
+| Protobuf | Protobuf has no decimal type, so put a decimal in a `string` field: it receives the number's text as the database keeps it. |
+| Envelope `action_params` (Avro, Protobuf) | JSON text, every digit included. |
+
+Known limits:
+
+- A `double` field, in Avro or Protobuf, holds about 17 digits.
+- `ActionEvent` of `action-event:json`, read from its own JSON (where `payload` and `actionParams` are objects), keeps both exact whatever mapper reads it. Built from Debezium's message by hand, it holds what your mapper read.
+- PostgreSQL writes an exponent out (`1E-7` arrives as `0.0000001`); the other limits are listed with [`eventlog.events`](/reference/tables/events/#numbers-are-kept-exactly).
+
+## Times with an offset
+
+Use UTC times (`Instant`) in events. A time with an offset, such as `2026-03-14T14:00+03:30`, travels as written, offset included: as JSON text in Variant A, and as text in an Avro or Protobuf `string` field. A Java consumer that reads it with Jackson gets the same moment in UTC (`2026-03-14T10:30Z`) unless its mapper has `DateTimeFeature.ADJUST_DATES_TO_CONTEXT_TIME_ZONE` turned off, as shown for [in-process handlers](/reference/events/local-event-handler/#times-with-an-offset). Python and Rust readers keep the offset. See [Types across ports](/reference/events/types-across-ports/).
+
 ## Output topics partitioned by `model_id`
 
 For per-model-type and per-event-type topics, use `model_id` as the Kafka partition key. This guarantees **per-entity ordering** — every event for wallet `abc-123` lands in the same partition and is consumed in order. Cross-entity events parallelize across partitions.
@@ -371,4 +389,5 @@ The router in the integration tests does this automatically.
 - [The outbox: atomic state + events](/learn/outbox/) — what Debezium reads from
 - [`eventlog.events`](/reference/tables/events/) — the SQL columns and indexes of the event table
 - [Listen-to-yourself: in-process event handlers](/reference/events/local-event-handler/) — the alternative consumer path; can coexist with this one
+- [Types across ports](/reference/events/types-across-ports/) — what a Python or Rust consumer receives
 - [`ekbatan-integration-tests/event-pipeline`](https://github.com/ekbatan-io/ekbatan/tree/main/ekbatan-integration-tests/event-pipeline) — the runnable end-to-end tests for all three variants (JSON / Avro / Protobuf)

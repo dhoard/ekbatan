@@ -14,7 +14,7 @@ Eighteen Maven wallet examples live under [`ekbatan-examples/`](../../ekbatan-ex
 **Spring Boot** (`spring-boot-starter-parent` + `spring-boot-maven-plugin`):
 
 - [`spring-boot-wallet-rest-maven-pg/`](../../ekbatan-examples/spring-boot-wallet-rest-maven-pg) — PostgreSQL (the canonical reference; every PG snippet on these pages traces back to it)
-- [`spring-boot-wallet-rest-maven-mariadb/`](../../ekbatan-examples/spring-boot-wallet-rest-maven-mariadb) — MariaDB (native `UUID`, `JSON`, `DATETIME(6)`, eventlog as a separate database)
+- [`spring-boot-wallet-rest-maven-mariadb/`](../../ekbatan-examples/spring-boot-wallet-rest-maven-mariadb) — MariaDB (native `UUID`, `JSON`, `DATETIME(6)`, the event tables in a database of their own, `wallet_eventlog`)
 - [`spring-boot-wallet-rest-maven-mysql/`](../../ekbatan-examples/spring-boot-wallet-rest-maven-mysql) — MySQL (`CHAR(36)` UUID via `UuidStringConverter`, otherwise same shape as MariaDB)
 - [`spring-boot-wallet-rest-maven-native-pg/`](../../ekbatan-examples/spring-boot-wallet-rest-maven-native-pg) / [`-mariadb`](../../ekbatan-examples/spring-boot-wallet-rest-maven-native-mariadb) / [`-mysql`](../../ekbatan-examples/spring-boot-wallet-rest-maven-native-mysql) — GraalVM native-image variants
 

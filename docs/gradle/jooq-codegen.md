@@ -149,7 +149,7 @@ jooq {
 tasks {
     generateJooqClasses {
         // MySQL/MariaDB have no schemas (the "schema" IS the database). Only generate
-        // for the main 'wallet' database. The eventlog tables are accessed via the
+        // for the main 'wallet' database. The event tables (wallet_eventlog) are accessed via the
         // framework's own field constants, so we don't need to codegen them.
         schemas.set(listOf("wallet"))
         basePackageName.set("com.example.generated.jooq")
@@ -296,13 +296,13 @@ For the dialect-level explanation — *why* each forced type is the way it is �
 
 ## Container init scripts (MariaDB/MySQL)
 
-If your `V0000__create_eventlog_database.sql` does a cross-database `CREATE DATABASE eventlog`, the connecting user needs the privilege. The plugin's codegen container connects as root (because `username = "root"` in the `withContainer` block), so codegen works. **Test containers** (Testcontainers in your `@Test` classes) typically connect as a less-privileged user — they need an init script that grants the privilege before the connecting user logs in.
+Your `V0000__create_eventlog_database.sql` creates the event tables' database (`CREATE DATABASE IF NOT EXISTS wallet_eventlog`, named after your service), so the connecting user needs rights on it. The plugin's codegen container connects as root (because `username = "root"` in the `withContainer` block), so codegen works. **Test containers** (Testcontainers in your `@Test` classes) typically connect as a less-privileged user — they need an init script that grants the privilege before the connecting user logs in.
 
 Put the script in `src/main/resources/<dialect>_init.sql`:
 
 ```sql
 -- mariadb_init.sql
-GRANT ALL PRIVILEGES ON *.* TO 'wallet'@'%';
+GRANT ALL PRIVILEGES ON wallet_eventlog.* TO 'wallet'@'%';
 FLUSH PRIVILEGES;
 ```
 
@@ -321,7 +321,7 @@ The container's entrypoint runs every `.sql` in `/docker-entrypoint-initdb.d/` a
 
 A few of the deltas above don't have an obvious motivation. Quick justifications:
 
-**Why `schemas.set(listOf("wallet"))` excludes `eventlog` on MariaDB/MySQL but PG includes both** — generated classes are only useful where your code will actually reference them via the generated table constants. The framework's own outbox writes use manually-defined field constants on MariaDB/MySQL (because they don't have the schema concept the PG codegen relies on) and don't need a generated `EventsRecord` class. Generate only what your repositories consume; let the framework's field constants handle the rest.
+**Why `schemas.set(listOf("wallet"))` leaves out the event tables' database (`wallet_eventlog`) on MariaDB/MySQL but PG includes `eventlog`** — generated classes are only useful where your code will actually reference them via the generated table constants. The framework's own outbox writes use manually-defined field constants on MariaDB/MySQL (because they don't have the schema concept the PG codegen relies on) and don't need a generated `EventsRecord` class. Generate only what your repositories consume; let the framework's field constants handle the rest.
 
 **Why the MySQL UUID forced type uses `withIncludeExpression(".*\\.id|.*_id")`** — without an expression filter, the converter binds to every `CHAR(36)` column. Some `CHAR(36)` columns aren't UUIDs (handler names, status enums). The expression restricts the converter to columns whose name is `id` or ends in `_id`, which is the framework's convention for UUID columns.
 

@@ -91,6 +91,67 @@ create table scheduled_tasks (
 );
 ```
 
+## Services sharing one database
+
+Every service needs a jobs table of its own. Two services that share one database and use the same `scheduled_tasks` get in each other's way:
+
+- Ekbatan's two event jobs, `ekbatan-event-fanout` and `ekbatan-event-handling`, have the same names in every service, so the two services share one row each. A service's event job holds its row for as long as the service runs, so the service that started second never runs its own: while the first one runs, the second one's events are never handled.
+- Each service's scheduler sees the other's jobs as tasks it doesn't know, and deletes their rows once it has seen them for 14 days (db-scheduler's `deleteUnresolvedAfter`). Those jobs then stop running.
+
+Without a setting, the table is `scheduled_tasks` wherever the jobs connection looks by default: on PostgreSQL the connection's `search_path`, normally `public`; on MySQL and MariaDB the database in its URL. So services with a database of their own are already apart. Services that share one database, such as several services in one PostgreSQL database, each in its own schema, each need a schema of their own for this table:
+
+```yaml
+ekbatan:
+  jobs:
+    schema: orders_jobs
+```
+
+In code: `schema("orders_jobs")` on the `JobsConfig` builder, or on the `JobRegistry` builder. A `JobsConfig` or `JobRegistry` bean of your own replaces the starter's, and the key with it.
+
+- The table is then `orders_jobs.scheduled_tasks`, for every job of the service, Ekbatan's event jobs included. On MySQL and MariaDB, `orders_jobs` is a database.
+- The name is 1 to 63 lowercase letters, digits or underscores, not starting with a digit. Anything else stops startup with a message that names `schema`.
+- Ekbatan creates nothing. Create the schema and the table in your own migration ([below](#writing-the-name-in-your-migration)), and choose the name before the first one runs.
+
+The setting is also how to use a table your migration creates outside the connection's default place, such as in the app's own PostgreSQL schema: name that schema.
+
+### Writing the name in your migration
+
+On PostgreSQL:
+
+```sql
+CREATE SCHEMA IF NOT EXISTS orders_jobs;
+
+CREATE TABLE orders_jobs.scheduled_tasks (
+    -- the columns above
+);
+
+CREATE INDEX execution_time_idx ON orders_jobs.scheduled_tasks (execution_time);
+CREATE INDEX last_heartbeat_idx ON orders_jobs.scheduled_tasks (last_heartbeat);
+CREATE INDEX priority_execution_time_idx ON orders_jobs.scheduled_tasks (priority desc, execution_time asc);
+```
+
+On MySQL and MariaDB, the migration creates the database (`CREATE DATABASE IF NOT EXISTS orders_jobs;`) and then the table in it (`create table orders_jobs.scheduled_tasks (...)`), and the init script grants the jobs connection's user `orders_jobs.*`, as for the event tables' database.
+
+### Moving it later
+
+Changing the setting doesn't move the table. Stop every running copy of the service, then ship one release with a new migration of your own, together with the new name in the config.
+
+If other services still use the old table, the migration only creates the new one, and leaves the old one to them. The new table can start empty: `JobRegistry` writes each job's row when it starts.
+
+If no other service uses the old table, the migration can move it, rows and indexes included. On PostgreSQL:
+
+```sql
+CREATE SCHEMA IF NOT EXISTS orders_jobs;
+ALTER TABLE public.scheduled_tasks SET SCHEMA orders_jobs;
+```
+
+On MySQL and MariaDB, after granting the app's user the new database:
+
+```sql
+CREATE DATABASE IF NOT EXISTS orders_jobs;
+RENAME TABLE scheduled_tasks TO orders_jobs.scheduled_tasks;
+```
+
 ## Columns
 
 | Column | PostgreSQL type | MySQL/MariaDB type | Meaning |
@@ -123,34 +184,7 @@ The four time columns are `DATETIME(6)` on MySQL and MariaDB, as in db-scheduler
 
 Don't use `TIMESTAMP(6)`, which older copies of this table have. It ends on 19 January 2038 (on MariaDB 11.5 and later, in 2106), and it already refuses the year 2500 that db-scheduler writes as "never" when a cron pattern has no next time: that job gets no row, and `JobRegistry.start()` fails.
 
-## Upgrading a `TIMESTAMP(6)` table
-
-Ekbatan 1.1.x and earlier documented `TIMESTAMP(6)` columns on MySQL and MariaDB, and wrote the times in the JVM's time zone; 1.2.0 writes them in UTC. To move an existing table:
-
-1. Stop every instance that runs the jobs.
-2. Change the columns, in the session time zone your application's connections use: the server's, unless you set `time_zone` in `data-source-properties`. Don't switch the session to UTC for this; on a server outside UTC that shifts every time.
-
-   ```sql
-   ALTER TABLE scheduled_tasks
-       MODIFY execution_time DATETIME(6) NOT NULL,
-       MODIFY last_success DATETIME(6) NULL,
-       MODIFY last_failure DATETIME(6) NULL,
-       MODIFY last_heartbeat DATETIME(6) NULL;
-   ```
-
-3. Only if your JVMs did not run on UTC: the columns now hold their local time, so convert it with their offset from UTC. Here Tokyo's, `+09:00`; for a zone with summer time, use the offset of the times in the table, or the zone's name if the server has its time zone tables loaded.
-
-   ```sql
-   UPDATE scheduled_tasks SET
-       execution_time = CONVERT_TZ(execution_time, '+09:00', '+00:00'),
-       last_success = CONVERT_TZ(last_success, '+09:00', '+00:00'),
-       last_failure = CONVERT_TZ(last_failure, '+09:00', '+00:00'),
-       last_heartbeat = CONVERT_TZ(last_heartbeat, '+09:00', '+00:00');
-   ```
-
-4. Start the instances on the new version.
-
-With JVMs on UTC, a table not changed yet also reads right on 1.2.0, but keeps the `TIMESTAMP` limits above. With JVMs outside UTC, skipping step 3 makes each job's next run come hours early or late.
+Upgrading a `TIMESTAMP(6)` table from 1.1.x or earlier: see [Upgrading](../../upgrading.md#scheduled_tasks-on-mysql-and-mariadb-timestamp6-becomes-datetime6).
 
 ## See also
 
