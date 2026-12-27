@@ -7,6 +7,7 @@ import io.ekbatan.events.localeventhandler.config.LocalEventHandlerConfig;
 import io.ekbatan.events.localeventhandler.job.EventFanoutJob;
 import io.ekbatan.events.localeventhandler.job.EventHandlingJob;
 import io.quarkus.arc.All;
+import io.quarkus.arc.DefaultBean;
 import io.quarkus.arc.properties.IfBuildProperty;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.event.Observes;
@@ -43,6 +44,7 @@ public class EkbatanLocalEventHandlerConfiguration {
      */
     @Produces
     @Singleton
+    @DefaultBean
     public EventHandlerRegistry ekbatanEventHandlerRegistry(@All List<EventHandler<?>> handlers) {
         return EventHandlerRegistry.eventHandlerRegistry()
                 .withHandlers(handlers)
@@ -59,6 +61,9 @@ public class EkbatanLocalEventHandlerConfiguration {
      * @param clock the system clock used for fanout cursor timestamps.
      * @return the fanout job, scheduled by Quarkus once started.
      */
+    // Not @DefaultBean, unlike the other beans: Arc also leaves a default bean out of an @All list
+    // as soon as the application has any bean of the list's type, so one job of the application's
+    // own would drop this job (and the handling job) from the JobRegistry's @All List<DistributedJob>.
     @Produces
     @Singleton
     public EventFanoutJob ekbatanEventFanoutJob(
@@ -92,6 +97,7 @@ public class EkbatanLocalEventHandlerConfiguration {
      * @param clock the system clock used for retention windows and backoff timestamps.
      * @return the handling job, scheduled by Quarkus once started.
      */
+    // Not @DefaultBean: see ekbatanEventFanoutJob.
     @Produces
     @Singleton
     @IfBuildProperty(
@@ -113,6 +119,8 @@ public class EkbatanLocalEventHandlerConfiguration {
         localEventHandlerConfig.handlingBatchSize.ifPresent(builder::batchSize);
         localEventHandlerConfig.handlingMaxBackoffCap.ifPresent(builder::maxBackoffCap);
         localEventHandlerConfig.handlingRetentionWindow.ifPresent(builder::retentionWindow);
+        localEventHandlerConfig.handlingHandlerTimeout.ifPresent(builder::handlerTimeout);
+        localEventHandlerConfig.handlingHandlerTimeoutEnabled.ifPresent(builder::handlerTimeoutEnabled);
         return builder.build();
     }
 

@@ -8,6 +8,7 @@ import static io.ekbatan.core.repository.RepositoryRegistry.Builder.repositoryRe
 import static io.ekbatan.core.shard.DatabaseRegistry.Builder.databaseRegistry;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.example.finance.avro.WalletAwkwardEvent;
 import com.example.finance.avro.WalletCreatedEvent;
 import com.example.finance.avro.WalletMoneyDepositedEvent;
 import io.debezium.testing.testcontainers.ConnectorConfiguration;
@@ -18,6 +19,7 @@ import io.ekbatan.flyway.FlywayMigrator;
 import io.ekbatan.test.event_pipeline.avro_smt.router.AvroEventRouter;
 import io.ekbatan.test.event_pipeline.avro_smt.streaming.AvroRetryingEventConsumer;
 import io.ekbatan.test.event_pipeline.common.router.EventRoute;
+import io.ekbatan.test.event_pipeline.common.wallet.action.WalletAwkwardAction;
 import io.ekbatan.test.event_pipeline.common.wallet.action.WalletCreateAction;
 import io.ekbatan.test.event_pipeline.common.wallet.action.WalletDepositMoneyAction;
 import io.ekbatan.test.event_pipeline.common.wallet.models.Wallet;
@@ -47,6 +49,7 @@ class EventStreamingAvroSmtIntegrationTest {
     private static final String DLQ_TOPIC = "dbserver1.eventlog.events.dlq";
     private static final String EVENT_TOPIC_CREATED = "ekbatan." + NAMESPACE + ".event.WalletCreatedEvent";
     private static final String EVENT_TOPIC_DEPOSITED = "ekbatan." + NAMESPACE + ".event.WalletMoneyDepositedEvent";
+    private static final String EVENT_TOPIC_AWKWARD = "ekbatan." + NAMESPACE + ".event.WalletAwkwardEvent";
 
     private static final Path SMT_JAR = Path.of(System.getProperty("smt.plugin.jar"));
     private static final Path PAYLOAD_SCHEMAS_DIR = Path.of(System.getProperty("smt.payload.schemas.dir"));
@@ -85,6 +88,9 @@ class EventStreamingAvroSmtIntegrationTest {
             .withCopyFileToContainer(
                     MountableFile.forHostPath(PAYLOAD_SCHEMAS_DIR.resolve("WalletMoneyDepositedEvent.avsc")),
                     CONTAINER_SCHEMAS_DIR + "/WalletMoneyDepositedEvent.avsc")
+            .withCopyFileToContainer(
+                    MountableFile.forHostPath(PAYLOAD_SCHEMAS_DIR.resolve("WalletAwkwardEvent.avsc")),
+                    CONTAINER_SCHEMAS_DIR + "/WalletAwkwardEvent.avsc")
             .dependsOn(KAFKA);
 
     private static ActionExecutor executor;
@@ -113,6 +119,7 @@ class EventStreamingAvroSmtIntegrationTest {
         var actionRegistry = actionRegistry()
                 .withAction(WalletCreateAction.class, new WalletCreateAction(Clock.systemUTC()))
                 .withAction(WalletDepositMoneyAction.class, new WalletDepositMoneyAction(Clock.systemUTC(), walletRepo))
+                .withAction(WalletAwkwardAction.class, new WalletAwkwardAction(Clock.systemUTC(), walletRepo))
                 .build();
 
         executor = actionExecutor()
@@ -127,7 +134,8 @@ class EventStreamingAvroSmtIntegrationTest {
 
         var schemaMapping = NAMESPACE + ".avro.WalletCreatedEvent:" + CONTAINER_SCHEMAS_DIR + "/WalletCreatedEvent.avsc"
                 + "," + NAMESPACE + ".avro.WalletMoneyDepositedEvent:" + CONTAINER_SCHEMAS_DIR
-                + "/WalletMoneyDepositedEvent.avsc";
+                + "/WalletMoneyDepositedEvent.avsc"
+                + "," + NAMESPACE + ".avro.WalletAwkwardEvent:" + CONTAINER_SCHEMAS_DIR + "/WalletAwkwardEvent.avsc";
 
         var connectorConfig = ConnectorConfiguration.forJdbcContainer(PG)
                 .with("topic.prefix", "dbserver1")
@@ -150,7 +158,8 @@ class EventStreamingAvroSmtIntegrationTest {
                 RAW_TOPIC,
                 List.of(
                         EventRoute.forEventType("WalletCreatedEvent", EVENT_TOPIC_CREATED),
-                        EventRoute.forEventType("WalletMoneyDepositedEvent", EVENT_TOPIC_DEPOSITED)));
+                        EventRoute.forEventType("WalletMoneyDepositedEvent", EVENT_TOPIC_DEPOSITED),
+                        EventRoute.forEventType("WalletAwkwardEvent", EVENT_TOPIC_AWKWARD)));
         router.start();
     }
 
@@ -215,6 +224,41 @@ class EventStreamingAvroSmtIntegrationTest {
         var event = decode(deposit.getPayload().array(), WalletMoneyDepositedEvent.class);
         assertThat(event.getModelName()).isEqualTo("Wallet");
         assertThat(event.getAmount()).isEqualByComparingTo(new BigDecimal("123.45"));
+    }
+
+    /**
+     * The awkward event, each decimal into a decimal field that fits it: every digit arrives. The
+     * transform used to read the payload through doubles, so {@code 0.123456789012345678} reached
+     * Kafka as {@code 0.123456789012345680}, silently.
+     */
+    @Test
+    void the_awkward_event_reaches_avro_with_every_digit() throws Exception {
+        var consumer = new AvroRetryingEventConsumer(
+                KAFKA.getBootstrapServers(), EVENT_TOPIC_AWKWARD, "test-awkward-avro", _ -> {}, DLQ_TOPIC, 3);
+        consumer.start();
+
+        var wallet = executor.execute(
+                () -> "test-user", WalletCreateAction.class, new WalletCreateAction.Params("Awkward Avro Wallet"));
+        executor.execute(() -> "test-user", WalletAwkwardAction.class, WalletAwkwardAction.Params.of(wallet.id));
+
+        waitForEvents(consumer::getHandled, 1);
+        consumer.close();
+
+        var actionEvent = consumer.getHandled().getFirst();
+        var event = decode(actionEvent.getPayload().array(), WalletAwkwardEvent.class);
+        var written = new io.ekbatan.test.event_pipeline.common.wallet.models.events.WalletAwkwardEvent(wallet.id);
+        assertThat(event.getTrailingZero()).isEqualTo(written.trailingZero);
+        assertThat(event.getEighteenDecimals()).isEqualTo(written.eighteenDecimals);
+        assertThat(event.getFiftyDecimals()).isEqualTo(written.fiftyDecimals);
+        assertThat(event.getSixtyDigits()).isEqualTo(written.sixtyDigits.setScale(30));
+        assertThat(event.getTiny()).isEqualTo(written.tiny);
+        assertThat(event.getNegative()).isEqualTo(written.negative);
+        assertThat(event.getHugeWhole()).isEqualTo(new BigDecimal(written.hugeWhole));
+        assertThat(event.getLargestLong()).isEqualTo(written.largestLong);
+        assertThat(event.getADouble()).isEqualTo(written.aDouble);
+        assertThat(event.getText().toString()).isEqualTo(written.text);
+        // The action params travel as the row's text: PostgreSQL's, with every digit.
+        assertThat(actionEvent.getActionParams().toString()).contains("\"eighteenDecimals\": 0.123456789012345678");
     }
 
     @Test

@@ -26,7 +26,10 @@ public class ActionEvent {
     /** Simple class name of the action that produced the event (e.g. {@code WidgetCreateAction}). */
     public final String actionName;
 
-    /** Serialized parameters the action was invoked with, captured at action start. */
+    /**
+     * Serialized parameters the action was invoked with, captured at action start. Read with every
+     * number exactly as written, as {@link #payload} is.
+     */
     public final ObjectNode actionParams;
 
     /** Instant the action invocation started. */
@@ -44,7 +47,11 @@ public class ActionEvent {
     /** Simple class name of the event subclass (e.g. {@code WidgetCreated}); {@code null} for actions that emitted no model event. */
     public final String eventType;
 
-    /** The event payload as JSON - consumers deserialize into their own DTO/POJO of choice. */
+    /**
+     * The event payload as JSON - consumers deserialize into their own DTO/POJO of choice. Read with
+     * every number exactly as written ({@code 120.50} stays {@code 120.50}), whatever mapper reads the
+     * {@code ActionEvent}.
+     */
     public final ObjectNode payload;
 
     /** Instant the event itself was logically produced inside the action (may slightly precede {@link #completionDate}). */
@@ -186,6 +193,7 @@ public class ActionEvent {
          * @param actionParams parameters the action was invoked with.
          * @return this builder, for chaining.
          */
+        @JsonDeserialize(using = ExactObjectNodeDeserializer.class)
         public Builder actionParams(ObjectNode actionParams) {
             this.actionParams = actionParams;
             return this;
@@ -253,6 +261,7 @@ public class ActionEvent {
          * @param payload event payload as raw JSON; null on a sentinel row.
          * @return this builder, for chaining.
          */
+        @JsonDeserialize(using = ExactObjectNodeDeserializer.class)
         public Builder payload(ObjectNode payload) {
             this.payload = payload;
             return this;

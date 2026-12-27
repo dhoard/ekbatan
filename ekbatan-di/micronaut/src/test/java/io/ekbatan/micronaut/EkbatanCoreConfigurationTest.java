@@ -621,6 +621,20 @@ class EkbatanCoreConfigurationTest {
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("Failed to bind 'ekbatan.jobs'"));
         }
+
+        @Test
+        void bindsTheSchemaKey() {
+            withEnv(Map.of("ekbatan.jobs.schema", "orders_jobs"), env -> assertThat(bindJobs(env).schema)
+                    .contains("orders_jobs"));
+        }
+
+        @Test
+        void refusesASchemaBreakingTheRule() {
+            withEnv(Map.of("ekbatan.jobs.schema", "Orders"), env -> assertThatThrownBy(() -> bindJobs(env))
+                    .rootCause()
+                    .hasMessage("schema must be 1 to 63 lowercase letters, digits or underscores, not starting with a"
+                            + " digit; got 'Orders'"));
+        }
     }
 
     @Nested
@@ -635,8 +649,27 @@ class EkbatanCoreConfigurationTest {
             withEnv(Map.of(), env -> {
                 var cfg = bindLeh(env);
                 assertThat(cfg.fanoutPollDelay).isEmpty();
+                assertThat(cfg.handlingHandlerTimeout).isEmpty();
+                assertThat(cfg.handlingHandlerTimeoutEnabled).isEmpty();
                 assertThat(cfg.handling.enabled).isFalse();
             });
+        }
+
+        @Test
+        void bindsTheHandlerTimeLimitInEitherSpelling() {
+            for (var keys : List.of(
+                    List.of(
+                            "ekbatan.local-event-handler.handling-handler-timeout",
+                            "ekbatan.local-event-handler.handling-handler-timeout-enabled"),
+                    List.of(
+                            "ekbatan.localEventHandler.handlingHandlerTimeout",
+                            "ekbatan.localEventHandler.handlingHandlerTimeoutEnabled"))) {
+                withEnv(Map.of(keys.get(0), "PT2M", keys.get(1), "false"), env -> {
+                    var cfg = bindLeh(env);
+                    assertThat(cfg.handlingHandlerTimeout).contains(java.time.Duration.ofMinutes(2));
+                    assertThat(cfg.handlingHandlerTimeoutEnabled).contains(false);
+                });
+            }
         }
 
         @Test
@@ -781,6 +814,22 @@ class EkbatanCoreConfigurationTest {
         }
 
         @Test
+        void a_bare_handler_timeout_is_refused_without_an_old_unit() {
+            // the handler time limit came after every duration became ISO-8601: no old meaning
+            for (Object written : List.<Object>of("60", 60)) {
+                withEnv(
+                        Map.of("ekbatan.local-event-handler.handling-handler-timeout", written),
+                        env -> assertThatThrownBy(
+                                        () -> new EkbatanCoreConfiguration().ekbatanLocalEventHandlerConfig(env))
+                                .isInstanceOf(IllegalStateException.class)
+                                .hasMessageContaining("Failed to bind 'ekbatan.local-event-handler'")
+                                .rootCause()
+                                .hasMessage("ekbatan.local-event-handler.handling-handler-timeout must be an"
+                                        + " ISO-8601 duration such as PT1M; a bare number is refused"));
+            }
+        }
+
+        @Test
         void every_duration_reads_iso_8601() {
             var p = minimalCamelCase();
             p.put("ekbatan.sharding.groups[0].members[0].configs.primaryConfig.idle-timeout", "PT30M");
@@ -792,6 +841,7 @@ class EkbatanCoreConfigurationTest {
             p.put("ekbatan.local-event-handler.handling-poll-delay", "PT1S");
             p.put("ekbatan.local-event-handler.handling-max-backoff-cap", "PT5M");
             p.put("ekbatan.local-event-handler.handling-retention-window", "P7D");
+            p.put("ekbatan.local-event-handler.handling-handler-timeout", "PT0.5S");
 
             withEnv(p, env -> {
                 var primary = bind(env).groups.get(0).members.get(0).primaryConfig();
@@ -806,6 +856,7 @@ class EkbatanCoreConfigurationTest {
                 assertThat(handler.handlingPollDelay).contains(java.time.Duration.ofSeconds(1));
                 assertThat(handler.handlingMaxBackoffCap).contains(java.time.Duration.ofMinutes(5));
                 assertThat(handler.handlingRetentionWindow).contains(java.time.Duration.ofDays(7));
+                assertThat(handler.handlingHandlerTimeout).contains(java.time.Duration.ofMillis(500));
             });
         }
 
@@ -900,6 +951,53 @@ class EkbatanCoreConfigurationTest {
                     .rootCause()
                     .hasMessage("maxLifetime must be at least 30 seconds (PT30S); HikariCP replaces anything"
                             + " shorter with 30 minutes"));
+        }
+    }
+
+    /**
+     * The schema that holds the event tables: the key reaches the {@link ShardingConfig} this
+     * factory builds its registry from ({@code DatabaseRegistry.fromConfig}, which copies the name -
+     * see core's {@code DatabaseRegistryFromConfigTest}), in every spelling Micronaut reads. No
+     * registry is built here: this module's tests have no database driver to open its pools with.
+     */
+    @Nested
+    class EventlogSchemaSetting {
+
+        @ParameterizedTest
+        @ValueSource(strings = {"eventlogSchema", "eventlog-schema", "eventlog_schema"})
+        void the_key_binds_in_every_spelling(String key) {
+            var p = minimalCamelCase();
+            p.put("ekbatan.sharding." + key, "orders_eventlog");
+
+            withEnv(p, env -> assertThat(bind(env).eventlogSchema).isEqualTo("orders_eventlog"));
+        }
+
+        @Test
+        void the_name_is_eventlog_when_the_key_is_left_out() {
+            withEnv(minimalCamelCase(), env -> assertThat(bind(env).eventlogSchema)
+                    .isEqualTo("eventlog"));
+        }
+
+        @Test
+        void a_name_breaking_the_rule_is_refused_saying_why() {
+            var p = minimalCamelCase();
+            p.put("ekbatan.sharding.eventlog-schema", "Orders");
+
+            withEnv(p, env -> assertThatThrownBy(() -> bind(env))
+                    .rootCause()
+                    .hasMessage("eventlogSchema must be 1 to 63 lowercase letters, digits or underscores, not"
+                            + " starting with a digit; got 'Orders'"));
+        }
+
+        @Test
+        void the_key_reads_from_a_real_application_properties(@TempDir Path dir) throws IOException {
+            var file = new StringBuilder();
+            minimalCamelCase()
+                    .forEach((k, v) -> file.append(k).append('=').append(v).append('\n'));
+            file.append("ekbatan.sharding.eventlog-schema=orders_eventlog\n");
+
+            withConfigFile(dir, "application.properties", file.toString(), env -> assertThat(bind(env).eventlogSchema)
+                    .isEqualTo("orders_eventlog"));
         }
     }
 }

@@ -3,6 +3,7 @@ package io.ekbatan.core.persistence.jooq.converter;
 import static net.javacrumbs.jsonunit.assertj.JsonAssertions.assertThatJson;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.math.BigDecimal;
 import org.jooq.JSON;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
@@ -67,6 +68,32 @@ class JSONObjectNodeConverterTest {
 
         // THEN
         assertThat(result).isEqualTo(node);
+    }
+
+    @Test
+    void from_reads_a_decimal_as_written() {
+        // GIVEN - a plain ObjectMapper would read these as doubles: 120.5, 0.12345678901234568
+        var text = JSON.valueOf("{\"amount\":120.50,\"rate\":0.123456789012345678,\"tiny\":1E-7}");
+
+        // WHEN
+        var result = converter.from(text);
+
+        // THEN
+        assertThat(result.get("amount").decimalValue()).isEqualTo(new BigDecimal("120.50"));
+        assertThat(result.get("rate").decimalValue()).isEqualTo(new BigDecimal("0.123456789012345678"));
+        assertThat(result.get("tiny").decimalValue()).isEqualTo(new BigDecimal("1E-7"));
+    }
+
+    @Test
+    void a_copy_writes_the_numbers_back_as_written() {
+        // GIVEN
+        var text = JSON.valueOf("{\"amount\":120.50,\"rate\":0.123456789012345678,\"tiny\":1E-7}");
+
+        // WHEN
+        var result = converter.to(converter.from(text));
+
+        // THEN
+        assertThat(result.data()).isEqualTo(text.data());
     }
 
     @Test

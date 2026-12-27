@@ -40,6 +40,9 @@ dependencies {
 
     implementation("com.google.protobuf:protobuf-java:${project.property("protobufVersion")}")
     implementation("com.google.protobuf:protobuf-java-util:${project.property("protobufVersion")}")
+    // Gson comes with protobuf-java-util (JsonFormat reads with it) and is bundled from there; the
+    // transform reads a refused payload with it too, to name the field that failed.
+    compileOnly("com.google.code.gson:gson:${project.property("gsonVersion")}")
 
     testImplementation("org.apache.kafka:connect-api:${project.property("kafkaClientsVersion")}")
     testRuntimeOnly("org.slf4j:slf4j-simple:${project.property("slf4jVersion")}")

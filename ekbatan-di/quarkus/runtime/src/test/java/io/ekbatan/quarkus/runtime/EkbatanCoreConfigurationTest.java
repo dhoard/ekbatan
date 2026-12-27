@@ -460,6 +460,22 @@ class EkbatanCoreConfigurationTest {
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("Failed to bind 'ekbatan.jobs'");
         }
+
+        @Test
+        void bindsTheSchemaKey() {
+            registerConfig(Map.of("ekbatan.jobs.schema", "orders_jobs"));
+            assertThat(new EkbatanCoreConfiguration().ekbatanJobsConfig().schema)
+                    .contains("orders_jobs");
+        }
+
+        @Test
+        void refusesASchemaBreakingTheRule() {
+            registerConfig(Map.of("ekbatan.jobs.schema", "Orders"));
+            assertThatThrownBy(() -> new EkbatanCoreConfiguration().ekbatanJobsConfig())
+                    .rootCause()
+                    .hasMessage("schema must be 1 to 63 lowercase letters, digits or underscores, not starting with a"
+                            + " digit; got 'Orders'");
+        }
     }
 
     @Nested
@@ -470,7 +486,26 @@ class EkbatanCoreConfigurationTest {
             registerConfig(Map.of());
             var cfg = new EkbatanCoreConfiguration().ekbatanLocalEventHandlerConfig();
             assertThat(cfg.fanoutPollDelay).isEmpty();
+            assertThat(cfg.handlingHandlerTimeout).isEmpty();
+            assertThat(cfg.handlingHandlerTimeoutEnabled).isEmpty();
             assertThat(cfg.handling.enabled).isFalse();
+        }
+
+        @Test
+        void bindsTheHandlerTimeLimitInEitherSpelling() {
+            for (var keys : java.util.List.of(
+                    java.util.List.of(
+                            "ekbatan.local-event-handler.handling-handler-timeout",
+                            "ekbatan.local-event-handler.handling-handler-timeout-enabled"),
+                    java.util.List.of(
+                            "ekbatan.localEventHandler.handlingHandlerTimeout",
+                            "ekbatan.localEventHandler.handlingHandlerTimeoutEnabled"))) {
+                registerConfig(Map.of(keys.get(0), "PT2M", keys.get(1), "false"));
+
+                var cfg = new EkbatanCoreConfiguration().ekbatanLocalEventHandlerConfig();
+                assertThat(cfg.handlingHandlerTimeout).contains(java.time.Duration.ofMinutes(2));
+                assertThat(cfg.handlingHandlerTimeoutEnabled).contains(false);
+            }
         }
 
         @Test
@@ -770,12 +805,42 @@ class EkbatanCoreConfigurationTest {
         }
 
         @Test
+        void a_zero_handler_timeout_stops_the_handling_job_even_with_the_limit_turned_off() {
+            registerConfig(Map.of(
+                    "ekbatan.local-event-handler.handling-handler-timeout", "PT0S",
+                    "ekbatan.local-event-handler.handling-handler-timeout-enabled", "false"));
+            var config = new EkbatanCoreConfiguration().ekbatanLocalEventHandlerConfig();
+
+            // the starter builds the job from it, and the job refuses it; the limit is the first
+            // thing the job checks, so no database is needed to get there
+            assertThatThrownBy(() -> new EkbatanLocalEventHandlerConfiguration()
+                            .ekbatanEventHandlingJob(null, null, null, config, java.time.Clock.systemUTC()))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("handlerTimeout must be more than zero (left out, it is 1 minute); to turn the limit"
+                            + " off, set handlerTimeoutEnabled to false");
+        }
+
+        @Test
+        void a_bare_handler_timeout_is_refused_without_an_old_unit() {
+            // the handler time limit came after every duration became ISO-8601: no old meaning
+            registerConfig(Map.of("ekbatan.local-event-handler.handling-handler-timeout", "60"));
+
+            assertThatThrownBy(() -> new EkbatanCoreConfiguration().ekbatanLocalEventHandlerConfig())
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageStartingWith("Failed to bind 'ekbatan.")
+                    .rootCause()
+                    .hasMessage("ekbatan.local-event-handler.handling-handler-timeout must be an ISO-8601 duration"
+                            + " such as PT1M; a bare number is refused");
+        }
+
+        @Test
         void every_duration_reads_iso_8601() {
             var p = minimalCamelCase();
             p.put("ekbatan.sharding.groups[0].members[0].configs.primaryConfig.idle-timeout", "PT30M");
             p.put("ekbatan.sharding.groups[0].members[0].configs.primaryConfig.leakDetectionThreshold", "PT0S");
             p.put("ekbatan.jobs.polling-interval", "PT0.5S");
             p.put("ekbatan.local-event-handler.handling-retention-window", "P7D");
+            p.put("ekbatan.local-event-handler.handling-handler-timeout", "PT0.5S");
             registerConfig(p);
 
             var primary = bind().groups.get(0).members.get(0).primaryConfig();
@@ -785,6 +850,8 @@ class EkbatanCoreConfigurationTest {
                     .contains(java.time.Duration.ofMillis(500));
             assertThat(new EkbatanCoreConfiguration().ekbatanLocalEventHandlerConfig().handlingRetentionWindow)
                     .contains(java.time.Duration.ofDays(7));
+            assertThat(new EkbatanCoreConfiguration().ekbatanLocalEventHandlerConfig().handlingHandlerTimeout)
+                    .contains(java.time.Duration.ofMillis(500));
         }
 
         @Test
@@ -876,6 +943,56 @@ class EkbatanCoreConfigurationTest {
                     .rootCause()
                     .hasMessage("maxLifetime must be at least 30 seconds (PT30S); HikariCP replaces anything"
                             + " shorter with 30 minutes");
+        }
+    }
+
+    /**
+     * The schema that holds the event tables: the key reaches the {@link ShardingConfig} this
+     * extension builds its registry from ({@code DatabaseRegistry.fromConfig}, which copies the
+     * name - see core's {@code DatabaseRegistryFromConfigTest}). No registry is built here: this
+     * module's tests have no database driver to open its pools with.
+     */
+    @Nested
+    class EventlogSchemaSetting {
+
+        private static final String MESSAGE = "eventlogSchema must be 1 to 63 lowercase letters, digits or"
+                + " underscores, not starting with a digit; got 'Orders'";
+
+        @Test
+        void the_key_binds_in_either_spelling() {
+            for (var key : java.util.List.of("eventlog-schema", "eventlogSchema")) {
+                var p = new LinkedHashMap<>(minimalCamelCase());
+                p.put("ekbatan.sharding." + key, "orders_eventlog");
+                registerConfig(p);
+
+                assertThat(bind().eventlogSchema).as(key).isEqualTo("orders_eventlog");
+                releaseRegistered();
+            }
+        }
+
+        @Test
+        void the_name_is_eventlog_when_the_key_is_left_out() {
+            registerConfig(minimalCamelCase());
+
+            assertThat(bind().eventlogSchema).isEqualTo("eventlog");
+        }
+
+        @Test
+        void a_name_breaking_the_rule_is_refused_saying_why() {
+            var p = new LinkedHashMap<>(minimalCamelCase());
+            p.put("ekbatan.sharding.eventlog-schema", "Orders");
+            registerConfig(p);
+
+            assertThatThrownBy(EkbatanCoreConfigurationTest::bind).rootCause().hasMessage(MESSAGE);
+        }
+
+        @Test
+        void a_snake_case_key_is_refused_like_every_other_key() {
+            var p = new LinkedHashMap<>(minimalCamelCase());
+            p.put("ekbatan.sharding.eventlog_schema", "orders_eventlog");
+            registerConfig(p);
+
+            assertThatThrownBy(EkbatanCoreConfigurationTest::bind).rootCause().hasMessageContaining("eventlog_schema");
         }
     }
 }

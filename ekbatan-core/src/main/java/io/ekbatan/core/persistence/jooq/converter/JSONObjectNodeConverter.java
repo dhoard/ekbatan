@@ -13,13 +13,16 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>For Postgres {@code JSONB} columns, use {@link JSONBObjectNodeConverter} instead - the
  * jOOQ wrapper type differs.
+ *
+ * <p>Reads a number with a fraction exactly, as a {@link java.math.BigDecimal}: {@code 120.50} stays
+ * {@code 120.50} and every digit is kept, where a plain {@code new ObjectMapper()} would read a double.
  */
 public class JSONObjectNodeConverter implements Converter<JSON, ObjectNode> {
 
     /** Constructs the converter; jOOQ instantiates it reflectively when wired through {@code forcedTypes}. */
     public JSONObjectNodeConverter() {}
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = ExactJsonMapper.INSTANCE;
 
     @Override
     public ObjectNode from(JSON databaseObject) {

@@ -301,7 +301,7 @@ public class OutboxToProtobufTransform<R extends ConnectRecord<R>> implements Tr
             JsonFormat.parser().ignoringUnknownFields().merge(payloadJson, builder);
             return builder.build().toByteArray();
         } catch (IOException e) {
-            throw new DataException("Failed to encode payload to protobuf for " + qualifiedName, e);
+            throw new DataException(payloadFailure(qualifiedName, descriptor, payloadJson), e);
         } catch (DataException e) {
             throw e;
         } catch (RuntimeException e) {
@@ -311,8 +311,19 @@ public class OutboxToProtobufTransform<R extends ConnectRecord<R>> implements Tr
             // required field unset, for one. Those escaped bare, so the operator saw a protobuf
             // error with no indication of which event type or which row produced it, against a
             // documented contract that says failures arrive as DataException.
-            throw new DataException("Failed to encode payload to protobuf for " + qualifiedName, e);
+            throw new DataException(payloadFailure(qualifiedName, descriptor, payloadJson), e);
         }
+    }
+
+    /**
+     * The payload failure, naming the event's descriptor and, when one field is to blame, that field
+     * and the kind of JSON value it can't take, as the Avro transform names its fields. The value
+     * itself is not repeated.
+     */
+    private static String payloadFailure(String qualifiedName, Descriptor descriptor, String payloadJson) {
+        final var message = "Failed to encode payload to protobuf for " + qualifiedName;
+        final var field = PayloadFieldLocator.locate(descriptor, payloadJson);
+        return field == null ? message : message + ": " + field;
     }
 
     private byte[] encodeActionEvent(Struct row, byte[] payloadBytes) {

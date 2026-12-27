@@ -14,6 +14,7 @@ import io.ekbatan.core.repository.exception.StaleRecordException;
 import io.ekbatan.core.test.model.Dummy;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Currency;
 import java.util.List;
@@ -683,6 +684,59 @@ public abstract class BaseRepositoryTest {
 
         assertThat(fetchedDummies).hasSize(2);
         fetchedDummies.forEach(w -> assertThat(w.rewardPoints).isNull());
+    }
+
+    /**
+     * Fractions of a second survive a batch update in which some rows leave a nullable time column
+     * null. On MySQL and MariaDB a batch is one statement over a {@code UNION ALL} of the rows, so the
+     * database works out each column's type from all of them; a NULL in one row must not cost the
+     * other rows their fractions. Rust's port lost them that way on MySQL; this checks Java's. The
+     * null comes first in one batch and in the middle of the other.
+     */
+    @Test
+    void should_keep_fractions_of_a_second_when_updateAll_has_null_times_in_some_rows() {
+        // GIVEN three dummies
+        final var dueAt = Instant.parse("2026-03-14T10:30:00.123456Z");
+        final var alarm = LocalTime.parse("07:15:30.654321");
+        final var dummies = new ArrayList<Dummy>();
+        for (int i = 0; i < 3; i++) {
+            dummies.add(createDummy(
+                            randomUUID(),
+                            Currency.getInstance("EUR"),
+                            BigDecimal.TEN,
+                            Instant.parse("2026-01-01T10:00:00Z"))
+                    .build());
+        }
+        repository.addAll(dummies);
+
+        // WHEN the first row's times are null in one batch
+        final var first = repository.updateAll(List.of(
+                dummies.get(0).schedule(null, null),
+                dummies.get(1).schedule(dueAt, alarm),
+                dummies.get(2).schedule(dueAt, alarm)));
+
+        // THEN the other rows keep their fractions
+        assertThat(repository.getById(dummies.get(0).getId().getValue()).dueAt).isNull();
+        for (var i : List.of(1, 2)) {
+            final var fetched = repository.getById(dummies.get(i).getId().getValue());
+            assertThat(fetched.dueAt).as("row %d dueAt", i).isEqualTo(dueAt);
+            assertThat(fetched.alarmTime).as("row %d alarmTime", i).isEqualTo(alarm);
+        }
+
+        // WHEN the middle row's times are null in the next batch
+        repository.updateAll(List.of(
+                first.get(0).schedule(dueAt, alarm),
+                first.get(1).schedule(null, null),
+                first.get(2).schedule(dueAt, alarm)));
+
+        // THEN the first and last rows keep their fractions
+        assertThat(repository.getById(dummies.get(1).getId().getValue()).alarmTime)
+                .isNull();
+        for (var i : List.of(0, 2)) {
+            final var fetched = repository.getById(dummies.get(i).getId().getValue());
+            assertThat(fetched.dueAt).as("row %d dueAt", i).isEqualTo(dueAt);
+            assertThat(fetched.alarmTime).as("row %d alarmTime", i).isEqualTo(alarm);
+        }
     }
 
     /**

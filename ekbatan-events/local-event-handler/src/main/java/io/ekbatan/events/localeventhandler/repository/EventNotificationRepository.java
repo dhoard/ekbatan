@@ -1,9 +1,11 @@
 package io.ekbatan.events.localeventhandler.repository;
 
+import io.ekbatan.core.internal.EventlogSchema;
 import io.ekbatan.core.internal.Validate;
 import io.ekbatan.core.persistence.jooq.converter.InstantConverter;
 import io.ekbatan.core.persistence.jooq.converter.JSONBObjectNodeConverter;
 import io.ekbatan.core.persistence.jooq.converter.JSONObjectNodeConverter;
+import io.ekbatan.core.persistence.jooq.converter.TextObjectNodeConverter;
 import io.ekbatan.core.persistence.jooq.converter.mysql.UuidStringConverter;
 import io.ekbatan.core.shard.DatabaseRegistry;
 import io.ekbatan.core.shard.ShardIdentifier;
@@ -35,6 +37,10 @@ import tools.jackson.databind.node.ObjectNode;
  * dispatch does not invoke handlers from stale replica rows already marked complete.
  * Writes route through {@link #txDbElseDb(ShardIdentifier)} which prefers the active
  * transaction's connection when one is open on the same shard, falling back to primary otherwise.
+ *
+ * <p>The constants name the {@code eventlog} schema. Every query runs through
+ * {@link EventlogSchema#context}, which writes the registry's {@link DatabaseRegistry#eventlogSchema}
+ * in its place when another name is set.
  */
 public final class EventNotificationRepository {
 
@@ -106,10 +112,10 @@ public final class EventNotificationRepository {
             SQLDataType.CHAR(36).asConvertedDataType(new UuidStringConverter()));
     private static final Field<ObjectNode> MYSQL_ACTION_PARAMS = DSL.field(
             DSL.name(SCHEMA, TABLE_NAME, "action_params"),
-            SQLDataType.JSON.asConvertedDataType(new JSONObjectNodeConverter()));
+            SQLDataType.LONGVARCHAR.asConvertedDataType(new TextObjectNodeConverter()));
     private static final Field<ObjectNode> MYSQL_PAYLOAD = DSL.field(
             DSL.name(SCHEMA, TABLE_NAME, "payload"),
-            SQLDataType.JSON.asConvertedDataType(new JSONObjectNodeConverter()));
+            SQLDataType.LONGVARCHAR.asConvertedDataType(new TextObjectNodeConverter()));
 
     private final DatabaseRegistry databaseRegistry;
 
@@ -133,11 +139,18 @@ public final class EventNotificationRepository {
     // to reintroduce delivery of rows that were already marked complete.
 
     private DSLContext db(ShardIdentifier shard) {
-        return databaseRegistry.primary.get(shard);
+        return eventlog(databaseRegistry.primary.get(shard));
     }
 
     private Optional<DSLContext> txDb(ShardIdentifier shard) {
-        return databaseRegistry.transactionManager(shard).currentTransactionDbContext();
+        return databaseRegistry
+                .transactionManager(shard)
+                .currentTransactionDbContext()
+                .map(this::eventlog);
+    }
+
+    private DSLContext eventlog(DSLContext context) {
+        return EventlogSchema.context(context, databaseRegistry.eventlogSchema);
     }
 
     private DSLContext txDbElseDb(ShardIdentifier shard) {

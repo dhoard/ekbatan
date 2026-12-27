@@ -31,6 +31,8 @@ public class DummyRepository extends ModelRepository<Dummy, DummiesRecord, Dummi
                 .createdDate(record.getCreatedDate())
                 .updatedDate(record.getUpdatedDate())
                 .rewardPoints(record.getRewardPoints())
+                .dueAt(record.getDueAt())
+                .alarmTime(record.getAlarmTime())
                 .aliases(Aliases.toList(record.getAliases()))
                 .build();
     }
@@ -47,6 +49,8 @@ public class DummyRepository extends ModelRepository<Dummy, DummiesRecord, Dummi
                 model.createdDate,
                 model.updatedDate,
                 model.rewardPoints,
-                Aliases.toArrayNode(model.aliases));
+                Aliases.toArrayNode(model.aliases),
+                model.dueAt,
+                model.alarmTime);
     }
 }

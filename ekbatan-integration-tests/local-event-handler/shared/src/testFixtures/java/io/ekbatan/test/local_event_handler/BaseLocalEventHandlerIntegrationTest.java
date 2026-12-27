@@ -7,37 +7,65 @@ import static io.ekbatan.events.localeventhandler.EventHandlerRegistry.eventHand
 import static io.ekbatan.events.localeventhandler.job.EventFanoutJob.eventFanoutJob;
 import static io.ekbatan.events.localeventhandler.job.EventHandlingJob.eventHandlingJob;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
+import com.github.kagkarlsson.scheduler.SchedulerState;
+import com.github.kagkarlsson.scheduler.task.ExecutionContext;
 import io.ekbatan.core.action.ActionExecutor;
 import io.ekbatan.core.repository.AbstractRepository;
 import io.ekbatan.core.shard.DatabaseRegistry;
 import io.ekbatan.core.shard.ShardIdentifier;
 import io.ekbatan.core.shard.ShardedUUID;
+import io.ekbatan.distributedjobs.JobRegistry;
+import io.ekbatan.events.localeventhandler.EventHandlerRegistry;
+import io.ekbatan.events.localeventhandler.job.EventHandlingJob;
 import io.ekbatan.test.local_event_handler.audit.models.AuditEntry;
 import io.ekbatan.test.local_event_handler.note.action.NoteCreateAction;
 import io.ekbatan.test.local_event_handler.note.handler.NoteCreatedAuditEntryHandler;
 import io.ekbatan.test.local_event_handler.note.handler.NoteCreatedAuditHandler;
 import io.ekbatan.test.local_event_handler.note.models.Note;
+import io.ekbatan.test.local_event_handler.widget.action.WidgetAwkwardAction;
+import io.ekbatan.test.local_event_handler.widget.action.WidgetBookAction;
 import io.ekbatan.test.local_event_handler.widget.action.WidgetCreateAction;
 import io.ekbatan.test.local_event_handler.widget.handler.AlwaysFailingWidgetCreatedHandler;
 import io.ekbatan.test.local_event_handler.widget.handler.ErrorThrowingWidgetCreatedHandler;
 import io.ekbatan.test.local_event_handler.widget.handler.FlakyWidgetCreatedHandler;
+import io.ekbatan.test.local_event_handler.widget.handler.SleepingWidgetCreatedHandler;
 import io.ekbatan.test.local_event_handler.widget.handler.SlowAlwaysFailingHandler;
+import io.ekbatan.test.local_event_handler.widget.handler.StuckWidgetCreatedHandler;
+import io.ekbatan.test.local_event_handler.widget.handler.WidgetAwkwardHandler;
+import io.ekbatan.test.local_event_handler.widget.handler.WidgetBookedHandler;
 import io.ekbatan.test.local_event_handler.widget.handler.WidgetCreatedAutoNoteHandler;
 import io.ekbatan.test.local_event_handler.widget.handler.WidgetCreatedEmailHandler;
 import io.ekbatan.test.local_event_handler.widget.handler.WidgetCreatedIndexerHandler;
 import io.ekbatan.test.local_event_handler.widget.models.Widget;
+import io.ekbatan.test.local_event_handler.widget.models.events.WidgetAwkwardEvent;
 import io.ekbatan.testsupport.time.VirtualClock;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import org.jooq.SQLDialect;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.cfg.DateTimeFeature;
+import tools.jackson.databind.json.JsonMapper;
 
 public abstract class BaseLocalEventHandlerIntegrationTest {
 
@@ -78,6 +106,8 @@ public abstract class BaseLocalEventHandlerIntegrationTest {
                 .actionRegistry(actionRegistry()
                         .withAction(WidgetCreateAction.class, new WidgetCreateAction(clock))
                         .withAction(NoteCreateAction.class, new NoteCreateAction(clock))
+                        .withAction(WidgetAwkwardAction.class, new WidgetAwkwardAction(clock, widgetRepo))
+                        .withAction(WidgetBookAction.class, new WidgetBookAction(clock, widgetRepo))
                         .build())
                 .build();
     }
@@ -202,6 +232,123 @@ public abstract class BaseLocalEventHandlerIntegrationTest {
                 .containsExactlyInAnyOrder("alpha", "beta", "gamma");
         assertThat(emailHandler.received().stream().map(e -> e.color))
                 .containsExactlyInAnyOrder("red", "green", "blue");
+    }
+
+    /**
+     * The awkward event - numbers a double cannot hold, text with every awkward kind of character -
+     * from the action to the handler. The notification is a copy of the event row, as the database
+     * keeps both; the handler is given every value exactly as written, and so are the action params.
+     */
+    @Test
+    void the_awkward_event_reaches_the_handler_exactly() throws Exception {
+        // GIVEN
+        var handler = new WidgetAwkwardHandler();
+        var registry = eventHandlerRegistry().withHandler(handler).build();
+        var widget = executor.execute(
+                () -> "tester", WidgetCreateAction.class, new WidgetCreateAction.Params(shardFor(0), "alpha", "red"));
+        var widgetId = widget.id.getValue();
+        var shard = shardOf(widget);
+
+        // WHEN
+        executor.execute(() -> "tester", WidgetAwkwardAction.class, WidgetAwkwardAction.Params.of(widgetId));
+        eventFanoutJob()
+                .databaseRegistry(databaseRegistry)
+                .eventHandlerRegistry(registry)
+                .clock(Clock.systemUTC())
+                .build()
+                .drainOneRound();
+
+        // THEN - the notification is the event row, as the database keeps both
+        var where = "event_type = 'WidgetAwkwardEvent'";
+        assertThat(storedText(shard, "event_notifications", "payload", where))
+                .isEqualTo(storedText(shard, "events", "payload", where));
+        assertThat(storedText(shard, "event_notifications", "action_params", where))
+                .isEqualTo(storedText(shard, "events", "action_params", where));
+
+        // WHEN
+        eventHandlingJob()
+                .databaseRegistry(databaseRegistry)
+                .eventHandlerRegistry(registry)
+                .objectMapper(objectMapper)
+                .clock(Clock.systemUTC())
+                .build()
+                .drainOneRound();
+
+        // THEN - every value exactly as written, scale and all
+        assertThat(handler.received()).singleElement().satisfies(envelope -> {
+            assertThat(envelope.event.values()).isEqualTo(new WidgetAwkwardEvent(widgetId.toString()).values());
+            assertThat(objectMapper.treeToValue(envelope.actionParams, WidgetAwkwardAction.Params.class))
+                    .isEqualTo(WidgetAwkwardAction.Params.of(widgetId));
+        });
+    }
+
+    /**
+     * A time with an offset in an event. The event row keeps the offset as written; what a handler
+     * gets back is decided by the Jackson mapper the handling job is given: Jackson's default moves
+     * the time to UTC (the same moment, the offset gone), and a mapper with
+     * {@link DateTimeFeature#ADJUST_DATES_TO_CONTEXT_TIME_ZONE} turned off keeps it. The docs say so.
+     */
+    @Test
+    void a_time_with_an_offset_is_handed_over_as_the_mapper_reads_it() throws Exception {
+        // GIVEN - a pickup at 2 pm on a clock 3:30 ahead of UTC
+        var pickupAt = OffsetDateTime.parse("2026-03-14T14:00:00+03:30");
+        var jacksonDefault = new ObjectMapper();
+        var keepsTheOffset = JsonMapper.builder()
+                .disable(DateTimeFeature.ADJUST_DATES_TO_CONTEXT_TIME_ZONE)
+                .build();
+
+        // WHEN
+        var fromDefault = pickupAtHandedOver(pickupAt, jacksonDefault);
+        var fromKeeping = pickupAtHandedOver(pickupAt, keepsTheOffset);
+
+        // THEN - the row keeps the offset; the default mapper gives the moment in UTC, the other as written
+        System.out.println("PROBE offset.default: " + fromDefault);
+        System.out.println("PROBE offset.kept: " + fromKeeping);
+        assertThat(fromDefault).isEqualTo(OffsetDateTime.parse("2026-03-14T10:30:00Z"));
+        assertThat(fromKeeping).isEqualTo(pickupAt);
+    }
+
+    /** Books a new widget for {@code pickupAt} and returns the time the handler is given. */
+    private OffsetDateTime pickupAtHandedOver(OffsetDateTime pickupAt, ObjectMapper mapper) throws Exception {
+        var handler = new WidgetBookedHandler();
+        var registry = eventHandlerRegistry().withHandler(handler).build();
+        var widget = executor.execute(
+                () -> "tester", WidgetCreateAction.class, new WidgetCreateAction.Params(shardFor(0), "booked", "red"));
+        var widgetId = widget.id.getValue();
+        executor.execute(() -> "tester", WidgetBookAction.class, new WidgetBookAction.Params(widgetId, pickupAt));
+        eventFanoutJob()
+                .databaseRegistry(databaseRegistry)
+                .eventHandlerRegistry(registry)
+                .clock(Clock.systemUTC())
+                .build()
+                .drainOneRound();
+        var stored = storedText(
+                shardOf(widget),
+                "events",
+                "payload",
+                "event_type = 'WidgetBookedEvent' and model_id = '" + widgetId + "'");
+        System.out.println("PROBE offset.stored: " + stored);
+        assertThat(stored).contains("2026-03-14T14:00:00+03:30");
+        eventHandlingJob()
+                .databaseRegistry(databaseRegistry)
+                .eventHandlerRegistry(registry)
+                .objectMapper(mapper)
+                .clock(Clock.systemUTC())
+                .build()
+                .drainOneRound();
+        return handler.received().stream()
+                .filter(event -> event.modelId.equals(widgetId.toString()))
+                .findFirst()
+                .orElseThrow()
+                .pickupAt;
+    }
+
+    /** One JSON column of one row, as the database keeps the text. */
+    private String storedText(ShardIdentifier shard, String table, String column, String where) {
+        var db = databaseRegistry.primary.get(shard);
+        var select = db.dialect().family() == SQLDialect.POSTGRES ? column + "::text" : column;
+        return db.resultQuery("select " + select + " from eventlog." + table + " where " + where)
+                .fetchSingle(0, String.class);
     }
 
     @Test
@@ -600,5 +747,479 @@ public abstract class BaseLocalEventHandlerIntegrationTest {
         assertThat(ShardedUUID.from(entry.id.getValue()).resolveShardIdentifier())
                 .as("audit entry co-located with note on the same shard")
                 .isEqualTo(widgetShard);
+    }
+
+    // ----- a time limit on each handler call -----
+
+    /**
+     * A call that never returns must not hold back its batch: the job stops waiting for it once
+     * its limit has passed, records it as a failure exactly as if it had thrown, and saves its
+     * batch-mate's success. Before the limit existed this round never returned at all.
+     */
+    @Test
+    void a_call_past_its_limit_is_recorded_failed_and_its_batch_mates_are_saved() throws Exception {
+        // GIVEN - two handlers for the same event, so both notifications land in one batch
+        var stuck = new StuckWidgetCreatedHandler("stuck-widget-created-handler");
+        var quick = new WidgetCreatedEmailHandler();
+        var registry =
+                eventHandlerRegistry().withHandler(stuck).withHandler(quick).build();
+        var handlingJob = limitedJob(registry, Duration.ofSeconds(1)).build();
+        var shard = shardFor(0);
+        createWidget(shard);
+        fanOut(registry);
+
+        try (var log = new JobLog()) {
+            // WHEN
+            var started = System.nanoTime();
+            within(Duration.ofSeconds(10), handlingJob::drainOneRound);
+            var took = Duration.ofNanos(System.nanoTime() - started);
+
+            // THEN - the round ended once the limit passed, with the stuck call still running
+            assertThat(took).isBetween(Duration.ofMillis(900), Duration.ofSeconds(5));
+            assertThat(notificationOf(shard, "widget-created-email-handler").state())
+                    .isEqualTo("SUCCEEDED");
+            assertThat(quick.callCount()).isEqualTo(1);
+
+            // AND - the stuck call is a failure like a throw: one attempt, retried after the first wait
+            var stuckRow = notificationOf(shard, "stuck-widget-created-handler");
+            assertThat(stuckRow.state()).isEqualTo("FAILED");
+            assertThat(stuckRow.attempts()).isEqualTo(1);
+            assertThat(Duration.between(stuckRow.updatedDate(), stuckRow.nextRetryAt()))
+                    .isEqualTo(Duration.ofSeconds(30));
+
+            // AND - the job interrupted it, and said so in one line
+            await().atMost(Duration.ofSeconds(5)).until(() -> stuck.interrupts() == 1);
+            assertThat(log.lines())
+                    .containsExactly("WARNING Handler 'stuck-widget-created-handler' timed out after PT1S while"
+                            + " processing event " + stuckRow.eventId() + " (attempts=0)");
+        } finally {
+            stuck.release();
+        }
+    }
+
+    @Test
+    void a_handlers_own_longer_limit_wins_over_the_jobs() throws Exception {
+        // GIVEN - slower than the job's limit, within its own
+        var patient = new SleepingWidgetCreatedHandler(
+                "patient-widget-created-handler", Duration.ofSeconds(2), Optional.of(Duration.ofSeconds(5)));
+        var registry = eventHandlerRegistry().withHandler(patient).build();
+        var handlingJob = limitedJob(registry, Duration.ofSeconds(1)).build();
+        var shard = shardFor(0);
+        createWidget(shard);
+        fanOut(registry);
+
+        // WHEN
+        within(Duration.ofSeconds(10), handlingJob::drainOneRound);
+
+        // THEN
+        assertThat(patient.finished()).isEqualTo(1);
+        assertThat(notificationOf(shard, "patient-widget-created-handler").state())
+                .isEqualTo("SUCCEEDED");
+    }
+
+    @Test
+    void a_handlers_own_shorter_limit_wins_over_the_jobs() throws Exception {
+        // GIVEN - the job's own limit left at its default of a minute
+        var strict = new StuckWidgetCreatedHandler(
+                "strict-widget-created-handler", Optional.of(Duration.ofSeconds(1)), false);
+        var registry = eventHandlerRegistry().withHandler(strict).build();
+        var handlingJob = eventHandlingJob()
+                .databaseRegistry(databaseRegistry)
+                .eventHandlerRegistry(registry)
+                .objectMapper(objectMapper)
+                .clock(Clock.systemUTC())
+                .build();
+        var shard = shardFor(0);
+        createWidget(shard);
+        fanOut(registry);
+
+        try (var log = new JobLog()) {
+            // WHEN
+            var started = System.nanoTime();
+            within(Duration.ofSeconds(10), handlingJob::drainOneRound);
+            var took = Duration.ofNanos(System.nanoTime() - started);
+
+            // THEN
+            assertThat(took).isBetween(Duration.ofMillis(900), Duration.ofSeconds(5));
+            assertThat(notificationOf(shard, "strict-widget-created-handler").state())
+                    .isEqualTo("FAILED");
+            assertThat(log.lines())
+                    .singleElement(org.assertj.core.api.InstanceOfAssertFactories.STRING)
+                    .contains("Handler 'strict-widget-created-handler' timed out after PT1S");
+        } finally {
+            strict.release();
+        }
+    }
+
+    /**
+     * Off means off: the job waits for every call however long it takes - a handler's own limit
+     * included - and writes the batch only after the last call returns, as before the limit existed.
+     */
+    @Test
+    void with_the_limit_turned_off_the_job_waits_for_a_stuck_call_as_before() throws Exception {
+        // GIVEN - a stuck handler with a limit of its own, and a job limit, both to be ignored
+        var stuck = new StuckWidgetCreatedHandler(
+                "stuck-widget-created-handler", Optional.of(Duration.ofSeconds(1)), false);
+        var quick = new WidgetCreatedEmailHandler();
+        var registry =
+                eventHandlerRegistry().withHandler(stuck).withHandler(quick).build();
+        var handlingJob = limitedJob(registry, Duration.ofSeconds(1))
+                .handlerTimeoutEnabled(false)
+                .build();
+        var shard = shardFor(0);
+        createWidget(shard);
+        fanOut(registry);
+
+        var runner = Executors.newVirtualThreadPerTaskExecutor();
+        try {
+            // WHEN
+            var round = runner.submit(handlingJob::drainOneRound);
+
+            // THEN - three seconds on, the round still waits, and the quick success is not saved
+            assertThatThrownBy(() -> round.get(3, TimeUnit.SECONDS)).isInstanceOf(TimeoutException.class);
+            assertThat(quick.callCount()).isEqualTo(1);
+            assertThat(notificationOf(shard, "widget-created-email-handler").state())
+                    .isEqualTo("PENDING");
+
+            // WHEN - the stuck call is let go
+            stuck.release();
+            round.get(10, TimeUnit.SECONDS);
+
+            // THEN - both saved, nothing interrupted
+            assertThat(countNotifications("SUCCEEDED")).isEqualTo(2);
+            assertThat(stuck.interrupts()).isZero();
+        } finally {
+            stuck.release();
+            runner.shutdown();
+        }
+    }
+
+    /**
+     * In the real job loop, a call that even ignores the interrupt cannot stop handling: the job
+     * gives up on it, and a later event for another handler is still handled while it waits.
+     */
+    @Test
+    void a_later_event_is_handled_while_a_call_that_ignores_interrupts_is_stuck() throws Exception {
+        // GIVEN
+        var stuck = new StuckWidgetCreatedHandler("stuck-widget-created-handler", Optional.empty(), true);
+        var quick = new WidgetCreatedEmailHandler();
+        var registry =
+                eventHandlerRegistry().withHandler(stuck).withHandler(quick).build();
+        var handlingJob = limitedJob(registry, Duration.ofSeconds(1))
+                .pollDelay(Duration.ofMillis(100))
+                .build();
+        var shard = shardFor(0);
+        var shuttingDown = new AtomicBoolean();
+        var loop = Thread.ofVirtual().start(() -> handlingJob.execute(stoppingWhen(shuttingDown)));
+        try {
+            createWidget(shard);
+            fanOut(registry);
+            await().atMost(Duration.ofSeconds(10)).until(() -> quick.callCount() == 1);
+
+            // WHEN - a later event, with the first stuck call still waiting
+            createWidget(shard);
+            fanOut(registry);
+
+            // THEN - handled; every stuck call is still running, interrupted but ignoring it
+            await().atMost(Duration.ofSeconds(10)).until(() -> quick.callCount() == 2);
+            assertThat(stuck.running()).isEqualTo(stuck.calls()).isPositive();
+            assertThat(stuck.interrupts()).isPositive();
+        } finally {
+            shuttingDown.set(true);
+            stuck.release();
+            loop.join(Duration.ofSeconds(10));
+        }
+        assertThat(loop.isAlive()).isFalse();
+    }
+
+    @Test
+    void a_call_past_its_limit_expires_when_its_retry_would_pass_the_retention_window() throws Exception {
+        // GIVEN - the first retry, 30 seconds away, would land past a 10 second window
+        var stuck = new StuckWidgetCreatedHandler("stuck-widget-created-handler");
+        var registry = eventHandlerRegistry().withHandler(stuck).build();
+        var handlingJob = limitedJob(registry, Duration.ofMillis(500))
+                .retentionWindow(Duration.ofSeconds(10))
+                .build();
+        createWidget(shardFor(0));
+        fanOut(registry);
+
+        try (var log = new JobLog()) {
+            // WHEN
+            within(Duration.ofSeconds(10), handlingJob::drainOneRound);
+
+            // THEN
+            assertThat(countNotifications("EXPIRED")).isEqualTo(1);
+            assertThat(log.lines()).hasSize(2);
+            assertThat(log.lines().get(0))
+                    .startsWith("WARNING Handler 'stuck-widget-created-handler' timed out after PT0.5S");
+            assertThat(log.lines().get(1))
+                    .startsWith("SEVERE DISCARDED 1 event notification(s) for handler 'stuck-widget-created-handler'");
+        } finally {
+            stuck.release();
+        }
+    }
+
+    // ----- stopping the scheduler while a round waits on a handler -----
+
+    /**
+     * A stop that runs out of patience interrupts the handling job, and the job returns. That
+     * return must leave the thread fit for db-scheduler to record the run's end on it. A leftover
+     * interrupt flag closes the connection under that write: db-scheduler logs that it failed, and
+     * the row can stay picked (it did on MySQL) until db-scheduler declares it dead, about a minute
+     * later.
+     */
+    @Test
+    void a_stop_that_interrupts_the_handling_job_still_releases_its_scheduled_task() throws Exception {
+        // GIVEN - a handler stuck until the test ends, a 3 second limit on its call, and a stop
+        // that waits 2 seconds, then interrupts and waits 2 more
+        var jobName = "stop-interrupts-handling";
+        var stuck = new StuckWidgetCreatedHandler("stuck-widget-created-handler", Optional.empty(), true);
+        var registry = eventHandlerRegistry().withHandler(stuck).build();
+        var handlingJob =
+                limitedJob(registry, Duration.ofSeconds(3)).name(jobName).build();
+        var shard = shardFor(0);
+        var jobsDb = databaseRegistry.primary.get(shard);
+        jobsDb.execute("delete from scheduled_tasks where task_name = ?", jobName);
+        createWidget(shard);
+        fanOut(registry);
+        var jobs = JobRegistry.jobRegistry()
+                .connectionProvider(databaseRegistry.transactionManager(shard).primaryConnectionProvider)
+                .withJob(handlingJob)
+                .pollInterval(Duration.ofMillis(200))
+                .shutdownMaxWait(Duration.ofSeconds(2))
+                .registerShutdownHook(false)
+                .build();
+
+        try (var schedulerLog = new JobLog("com.github.kagkarlsson.scheduler")) {
+            jobs.start();
+            await().atMost(Duration.ofSeconds(10))
+                    .pollInterval(Duration.ofMillis(10))
+                    .until(() -> stuck.calls() == 1);
+
+            // WHEN - stopped while the round waits on the stuck call
+            var started = System.nanoTime();
+            within(Duration.ofSeconds(15), () -> {
+                jobs.stop();
+                return null;
+            });
+            var took = Duration.ofNanos(System.nanoTime() - started);
+
+            // THEN - the stop had to interrupt the job: it did not return within the first wait
+            assertThat(took).isGreaterThanOrEqualTo(Duration.ofSeconds(2));
+
+            // AND - the run's end was recorded: the row is released and its success written
+            var row = jobsDb.resultQuery(
+                            "select picked, picked_by, last_success from scheduled_tasks where task_name = ?", jobName)
+                    .fetchSingle();
+            assertThat(row.get(0, Boolean.class)).isFalse();
+            assertThat(row.get(1)).isNull();
+            assertThat(row.get(2)).isNotNull();
+            // AND - db-scheduler did not report failing to record it
+            assertThat(schedulerLog.lines()).noneMatch(line -> line.contains("Failed while completing execution"));
+        } finally {
+            stuck.release();
+            jobsDb.execute("delete from scheduled_tasks where task_name = ?", jobName);
+        }
+    }
+
+    /**
+     * The fan-out job, interrupted by a stop the same way: here the round waits on a row lock that
+     * another transaction holds on the event, and that transaction lets go only after the stop has
+     * interrupted the job.
+     */
+    @Test
+    void a_stop_that_interrupts_the_fanout_job_still_releases_its_scheduled_task() throws Exception {
+        // GIVEN - an undelivered event, locked by another transaction, so the fan-out round that
+        // marks it delivered waits; and a stop that waits 2 seconds, then interrupts and waits 2 more
+        var jobName = "stop-interrupts-fanout";
+        var registry = eventHandlerRegistry()
+                .withHandler(new WidgetCreatedEmailHandler())
+                .build();
+        var fanoutJob = eventFanoutJob()
+                .name(jobName)
+                .databaseRegistry(databaseRegistry)
+                .eventHandlerRegistry(registry)
+                .clock(Clock.systemUTC())
+                .build();
+        var shard = shardFor(0);
+        var jobsDb = databaseRegistry.primary.get(shard);
+        jobsDb.execute("delete from scheduled_tasks where task_name = ?", jobName);
+        createWidget(shard);
+        var pool = databaseRegistry.transactionManager(shard).primaryConnectionProvider;
+        var jobs = JobRegistry.jobRegistry()
+                .connectionProvider(pool)
+                .withJob(fanoutJob)
+                .pollInterval(Duration.ofMillis(200))
+                .shutdownMaxWait(Duration.ofSeconds(2))
+                .registerShutdownHook(false)
+                .build();
+        var blocker = pool.acquire();
+        var releaser = Executors.newVirtualThreadPerTaskExecutor();
+        try (var schedulerLog = new JobLog("com.github.kagkarlsson.scheduler")) {
+            blocker.setAutoCommit(false);
+            try (var lock = blocker.createStatement()) {
+                lock.executeQuery("select id from eventlog.events where delivered = false for update")
+                        .close();
+            }
+            jobs.start();
+            await().atMost(Duration.ofSeconds(10))
+                    .pollInterval(Duration.ofMillis(20))
+                    .until(() -> Boolean.TRUE.equals(
+                            jobsDb.resultQuery("select picked from scheduled_tasks where task_name = ?", jobName)
+                                    .fetchOptional(0, Boolean.class)
+                                    .orElse(false)));
+            Thread.sleep(500); // the round reaches the locked row within milliseconds
+
+            // WHEN - stopped while the round waits on the lock, which is let go after the interrupt
+            var started = System.nanoTime();
+            releaser.submit(() -> {
+                Thread.sleep(3000);
+                blocker.rollback();
+                return null;
+            });
+            within(Duration.ofSeconds(15), () -> {
+                jobs.stop();
+                return null;
+            });
+            var took = Duration.ofNanos(System.nanoTime() - started);
+
+            // THEN - the stop had to interrupt the job: it did not return within the first wait
+            assertThat(took).isGreaterThanOrEqualTo(Duration.ofSeconds(2));
+
+            // AND - the run's end was recorded: the row is released and its success written
+            var row = jobsDb.resultQuery(
+                            "select picked, picked_by, last_success from scheduled_tasks where task_name = ?", jobName)
+                    .fetchSingle();
+            assertThat(row.get(0, Boolean.class)).isFalse();
+            assertThat(row.get(1)).isNull();
+            assertThat(row.get(2)).isNotNull();
+            // AND - db-scheduler did not report failing to record it, and the round did its work
+            assertThat(schedulerLog.lines()).noneMatch(line -> line.contains("Failed while completing execution"));
+            assertThat(countEventsDelivered(true)).isEqualTo(1);
+        } finally {
+            releaser.shutdownNow();
+            blocker.rollback();
+            blocker.setAutoCommit(true);
+            pool.release(blocker);
+            jobsDb.execute("delete from scheduled_tasks where task_name = ?", jobName);
+        }
+    }
+
+    private EventHandlingJob.Builder limitedJob(EventHandlerRegistry registry, Duration handlerTimeout) {
+        return eventHandlingJob()
+                .databaseRegistry(databaseRegistry)
+                .eventHandlerRegistry(registry)
+                .objectMapper(objectMapper)
+                .handlerTimeout(handlerTimeout)
+                .clock(Clock.systemUTC());
+    }
+
+    private void createWidget(ShardIdentifier shard) throws Exception {
+        executor.execute(
+                () -> "tester", WidgetCreateAction.class, new WidgetCreateAction.Params(shard, "alpha", "red"));
+    }
+
+    private void fanOut(EventHandlerRegistry registry) throws Exception {
+        eventFanoutJob()
+                .databaseRegistry(databaseRegistry)
+                .eventHandlerRegistry(registry)
+                .clock(Clock.systemUTC())
+                .build()
+                .drainOneRound();
+    }
+
+    /** Runs {@code work}, failing the test instead of hanging when it takes longer than {@code bound}. */
+    private static <T> T within(Duration bound, Callable<T> work) throws Exception {
+        var runner = Executors.newVirtualThreadPerTaskExecutor();
+        try {
+            return runner.submit(work).get(bound.toMillis(), TimeUnit.MILLISECONDS);
+        } finally {
+            runner.shutdown();
+        }
+    }
+
+    /** What the job loop asks db-scheduler between rounds; stopping when {@code shuttingDown} is set. */
+    private static ExecutionContext stoppingWhen(AtomicBoolean shuttingDown) {
+        return new ExecutionContext(
+                new SchedulerState() {
+                    @Override
+                    public boolean isShuttingDown() {
+                        return shuttingDown.get();
+                    }
+
+                    @Override
+                    public boolean isStarted() {
+                        return true;
+                    }
+
+                    @Override
+                    public boolean isPaused() {
+                        return false;
+                    }
+                },
+                null,
+                null,
+                null);
+    }
+
+    private record NotificationRow(
+            String eventId, String state, int attempts, LocalDateTime nextRetryAt, LocalDateTime updatedDate) {}
+
+    /** The one notification row for {@code handlerName} on {@code shard}. */
+    private NotificationRow notificationOf(ShardIdentifier shard, String handlerName) {
+        var row = databaseRegistry
+                .primary
+                .get(shard)
+                .resultQuery(
+                        "select event_id, state, attempts, next_retry_at, updated_date"
+                                + " from eventlog.event_notifications where handler_name = ?",
+                        handlerName)
+                .fetchSingle();
+        return new NotificationRow(
+                row.get(0, String.class),
+                row.get(1, String.class),
+                row.get(2, Integer.class),
+                row.get(3, LocalDateTime.class),
+                row.get(4, LocalDateTime.class));
+    }
+
+    /**
+     * Every line logged while open - by the handling job unless another logger is named - as
+     * "LEVEL message", read through java.util.logging, the SLF4J binding these tests run with.
+     */
+    private static final class JobLog implements AutoCloseable {
+        private final Logger logger;
+        private final List<String> lines = new CopyOnWriteArrayList<>();
+        private final Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                lines.add(record.getLevel() + " " + record.getMessage());
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+
+        JobLog() {
+            this(EventHandlingJob.class.getName());
+        }
+
+        /** Every line logged under {@code loggerName}, its children included. */
+        JobLog(String loggerName) {
+            logger = Logger.getLogger(loggerName);
+            logger.addHandler(handler);
+        }
+
+        List<String> lines() {
+            return List.copyOf(lines);
+        }
+
+        @Override
+        public void close() {
+            logger.removeHandler(handler);
+        }
     }
 }

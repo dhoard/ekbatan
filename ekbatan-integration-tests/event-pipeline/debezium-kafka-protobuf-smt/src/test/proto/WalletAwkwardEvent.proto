@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package com.example.finance.proto;
+
+option java_package = "com.example.finance.proto";
+option java_multiple_files = true;
+
+// Numbers a double cannot hold and text with every awkward kind of character. Protobuf has no
+// decimal type, so each decimal is a string, which keeps the number's own text.
+message WalletAwkwardEvent {
+  string modelId = 1;
+  string modelName = 2;
+  string trailingZero = 3;
+  string eighteenDecimals = 4;
+  string fiftyDecimals = 5;
+  string sixtyDigits = 6;
+  string tiny = 7;
+  string negative = 8;
+  string hugeWhole = 9;
+  int64 largestLong = 10;
+  double aDouble = 11;
+  string text = 12;
+}

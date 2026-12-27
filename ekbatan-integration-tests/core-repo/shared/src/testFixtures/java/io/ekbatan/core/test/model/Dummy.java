@@ -13,6 +13,7 @@ import io.ekbatan.core.test.model.events.DummyMoneyDepositedEvent;
 import io.ekbatan.core.test.model.events.DummyMoneyWithdrawnEvent;
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.time.LocalTime;
 import java.util.Currency;
 import java.util.List;
 import java.util.Objects;
@@ -32,6 +33,11 @@ public final class Dummy extends Model<Dummy, Id<Dummy>, DummyState> {
      */
     public final Integer rewardPoints;
 
+    /** Nullable times with fractions of a second; a batch may leave them null in some rows only. */
+    public final Instant dueAt;
+
+    public final LocalTime alarmTime;
+
     Dummy(DummyBuilder builder) {
         super(builder);
         this.ownerId = Validate.notNull(builder.ownerId, "ownerId cannot be null");
@@ -39,6 +45,8 @@ public final class Dummy extends Model<Dummy, Id<Dummy>, DummyState> {
         this.balance = Validate.notNull(builder.balance, "balance cannot be null");
         this.aliases = Objects.requireNonNullElse(builder.aliases, List.of());
         this.rewardPoints = builder.rewardPoints;
+        this.dueAt = builder.dueAt;
+        this.alarmTime = builder.alarmTime;
     }
 
     public static DummyBuilder createDummy(UUID ownerId, Currency currency, BigDecimal balance, Instant createdDate) {
@@ -60,7 +68,14 @@ public final class Dummy extends Model<Dummy, Id<Dummy>, DummyState> {
                 .currency(currency)
                 .balance(balance)
                 .aliases(aliases)
-                .rewardPoints(rewardPoints);
+                .rewardPoints(rewardPoints)
+                .dueAt(dueAt)
+                .alarmTime(alarmTime);
+    }
+
+    /** {@return this dummy due at {@code dueAt}, with its alarm at {@code alarmTime}; either may be null} */
+    public Dummy schedule(Instant dueAt, LocalTime alarmTime) {
+        return copy().dueAt(dueAt).alarmTime(alarmTime).build();
     }
 
     public Dummy deposit(BigDecimal amount) {

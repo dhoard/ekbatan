@@ -13,6 +13,7 @@ import com.github.kagkarlsson.scheduler.task.helper.RecurringTask;
 import com.github.kagkarlsson.scheduler.task.helper.Tasks;
 import io.ekbatan.core.internal.Validate;
 import io.ekbatan.core.persistence.ConnectionProvider;
+import io.ekbatan.distributedjobs.internal.JobsSchema;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -37,6 +38,12 @@ import org.slf4j.LoggerFactory;
  *
  * <p>The {@code ConnectionProvider} should typically wrap a <em>dedicated</em> pool, separate
  * from your primary application pool, since db-scheduler polls continuously.
+ *
+ * <p>The jobs table, {@code scheduled_tasks}, is used without a schema - wherever the jobs
+ * connection's default schema points - unless {@link Builder#schema(String)} names one. Services
+ * that share one database each set a schema of their own: in one shared table each service's
+ * scheduler meets the other's rows, and Ekbatan's own event jobs, which have the same names in
+ * every service, share one row.
  *
  * <p>On MySQL and MariaDB the {@code scheduled_tasks} time columns must be {@code DATETIME(6)},
  * as in db-scheduler's current schema: the times are written in UTC whatever the JVM's zone. A
@@ -69,10 +76,15 @@ public final class JobRegistry {
      */
     private final List<String> namesRequiringRegistration;
 
-    private JobRegistry(Scheduler scheduler, List<String> jobNames, List<String> namesRequiringRegistration) {
+    /** The table db-scheduler uses: {@code scheduled_tasks}, or {@code <schema>.scheduled_tasks}. */
+    private final String tableName;
+
+    private JobRegistry(
+            Scheduler scheduler, List<String> jobNames, List<String> namesRequiringRegistration, String tableName) {
         this.scheduler = scheduler;
         this.jobNames = jobNames;
         this.namesRequiringRegistration = namesRequiringRegistration;
+        this.tableName = tableName;
     }
 
     /** Begins polling and executing registered jobs. */
@@ -107,14 +119,14 @@ public final class JobRegistry {
                     .toList();
         } catch (RuntimeException e) {
             throw new IllegalStateException(
-                    "JobRegistry.start() could not verify that its jobs were registered. The scheduler is running"
-                            + " but may have no work: " + namesRequiringRegistration,
+                    "JobRegistry.start() could not verify that its jobs were registered in " + tableName
+                            + ". The scheduler is running but may have no work: " + namesRequiringRegistration,
                     e);
         }
         if (!missing.isEmpty()) {
             throw new IllegalStateException("JobRegistry.start() completed but " + missing.size() + " of "
                     + namesRequiringRegistration.size() + " job(s) were not registered: " + missing
-                    + ". db-scheduler logs the cause at ERROR during startup - usually a missing scheduled_tasks"
+                    + ". db-scheduler logs the cause at ERROR during startup - usually a missing " + tableName
                     + " table, or a database the jobs pool cannot write to. Those jobs would never run.");
         }
     }
@@ -194,6 +206,7 @@ public final class JobRegistry {
         private Duration pollInterval = DEFAULT_POLLING_INTERVAL;
         private Duration heartbeatInterval = EKBATAN_HEARTBEAT_INTERVAL;
         private Duration shutdownMaxWait;
+        private String schema;
         private boolean registerShutdownHook = true;
         private Consumer<SchedulerBuilder> schedulerCustomizer;
 
@@ -299,6 +312,21 @@ public final class JobRegistry {
          */
         public Builder shutdownMaxWait(Duration d) {
             this.shutdownMaxWait = d;
+            return this;
+        }
+
+        /**
+         * Sets the schema that holds the jobs table, {@code scheduled_tasks}; on MySQL and MariaDB,
+         * the database. Optional; omitting it (or passing {@code null}) uses the table without a
+         * schema, wherever the jobs connection's default schema points. The table must already
+         * exist there: the migrations are the app's own. 1 to 63 lowercase letters, digits or
+         * underscores, not starting with a digit; checked by {@link #build()}.
+         *
+         * @param schema the name, or {@code null} for none.
+         * @return this builder, for chaining.
+         */
+        public Builder schema(String schema) {
+            this.schema = schema;
             return this;
         }
 
@@ -423,9 +451,11 @@ public final class JobRegistry {
                     shutdownMaxWait == null || !shutdownMaxWait.isNegative(),
                     "shutdownMaxWait cannot be negative, but was " + shutdownMaxWait);
 
+            var tableName = JobsSchema.tableName(schema);
             var customization = jdbcCustomizationFor(connectionProvider.jdbcUrl());
 
             var schedulerBuilder = Scheduler.create(connectionProvider.getDataSource())
+                    .tableName(tableName)
                     .startTasks(tasks)
                     .threads(jobs.size())
                     .heartbeatInterval(heartbeatInterval)
@@ -451,7 +481,7 @@ public final class JobRegistry {
             }
 
             return new JobRegistry(
-                    schedulerBuilder.build(), List.copyOf(names), List.copyOf(namesRequiringRegistration));
+                    schedulerBuilder.build(), List.copyOf(names), List.copyOf(namesRequiringRegistration), tableName);
         }
     }
 }

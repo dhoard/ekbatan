@@ -32,6 +32,8 @@ public class ShardedDummyRepository extends ModelRepository<Dummy, DummiesRecord
                 .createdDate(record.getCreatedDate())
                 .updatedDate(record.getUpdatedDate())
                 .rewardPoints(record.getRewardPoints())
+                .dueAt(record.getDueAt())
+                .alarmTime(record.getAlarmTime())
                 .aliases(Aliases.toList(record.getAliases()))
                 .build();
     }
@@ -48,6 +50,8 @@ public class ShardedDummyRepository extends ModelRepository<Dummy, DummiesRecord
                 model.createdDate,
                 model.updatedDate,
                 model.rewardPoints,
-                Aliases.toArrayNode(model.aliases));
+                Aliases.toArrayNode(model.aliases),
+                model.dueAt,
+                model.alarmTime);
     }
 }

@@ -64,6 +64,7 @@ class MysqlSmtIntegrationTest {
 
     private static DebeziumContainer debezium;
     private static ActionEvent event;
+    private static ActionEvent awkward;
 
     @BeforeAll
     static void setUp() throws Exception {
@@ -91,12 +92,20 @@ class MysqlSmtIntegrationTest {
 
         var registry = DialectPipeline.registry(DB.getJdbcUrl(), DB.getUsername(), DB.getPassword(), SQLDialect.MYSQL);
         DialectPipeline.writeEvent(registry, "kitchen-light", true);
+        DialectPipeline.writeAwkwardEvent(registry);
 
-        var events = DialectPipeline.drain(KAFKA.getBootstrapServers(), "mysql-e2e", 1, Duration.ofSeconds(90));
+        var events = DialectPipeline.drain(KAFKA.getBootstrapServers(), "mysql-e2e", 2, Duration.ofSeconds(90));
         assertThat(events)
                 .as("no ActionEvent reached Kafka from MySQL - check the connector task status")
                 .isNotEmpty();
-        event = events.getFirst();
+        event = events.stream()
+                .filter(e -> EVENT_TYPE.equals(e.getEventType()))
+                .findFirst()
+                .orElseThrow();
+        awkward = events.stream()
+                .filter(e -> DialectPipeline.AWKWARD_EVENT_TYPE.equals(e.getEventType()))
+                .findFirst()
+                .orElseThrow();
     }
 
     @AfterAll
@@ -157,9 +166,25 @@ class MysqlSmtIntegrationTest {
     }
 
     @Test
+    void a_decimal_in_the_action_params_arrives_as_written() {
+        // The JSON columns are text on MySQL, so Debezium sends the JSON as Java wrote it; MySQL's
+        // JSON type would keep 120.50 as the double 120.5.
+        assertThat(event.getActionParams()).contains("\"amount\":120.50");
+    }
+
+    @Test
     void the_payload_and_action_params_survive() {
         assertThat(event.getPayload().size()).isPositive();
         assertThat(event.getActionParams()).contains("kitchen-light");
+    }
+
+    /**
+     * The awkward event - numbers a double cannot hold, text with every awkward kind of character -
+     * reaches Kafka from MySQL with every digit and character as written.
+     */
+    @Test
+    void the_awkward_event_arrives_as_written() throws Exception {
+        DialectPipeline.assertAwkwardEvent(awkward);
     }
 
     private static ConnectorConfiguration connectorConfig() {
@@ -188,7 +213,7 @@ class MysqlSmtIntegrationTest {
                         "io.ekbatan.events.streaming.debeziumsmt.protobuf.OutboxToProtobufTransform")
                 .with(
                         "transforms.encodeProto.payload.descriptors",
-                        NAMESPACE + ".proto." + EVENT_TYPE + ":" + CONTAINER_DESCRIPTORS_DIR + "/payload.desc")
+                        DialectPipeline.payloadDescriptorMapping(CONTAINER_DESCRIPTORS_DIR + "/payload.desc"))
                 .with(
                         "transforms.encodeProto.action.event.descriptor",
                         CONTAINER_DESCRIPTORS_DIR + "/ActionEvent.desc");

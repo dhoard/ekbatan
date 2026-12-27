@@ -56,6 +56,11 @@ dependencies {
     // Bootstraps a real Micronaut Environment so the binding tests exercise the same path
     // production code takes — getProperties(prefix, CAMEL_CASE) → JavaPropsMapper → ShardingConfig.
     testImplementation("io.micronaut:micronaut-context:${project.property("micronautVersion")}")
+    // BeanDefinitions for the tests' own beans (an app's own ShardingConfig / DatabaseRegistry),
+    // and a real driver so the registry those tests build can open its (lazy) pool.
+    testAnnotationProcessor("io.micronaut:micronaut-inject-java:${project.property("micronautVersion")}")
+    testImplementation("jakarta.inject:jakarta.inject-api:2.0.1")
+    testRuntimeOnly("org.postgresql:postgresql:${project.property("postgresqlVersion")}")
 }
 
 tasks.named<Test>("test") {

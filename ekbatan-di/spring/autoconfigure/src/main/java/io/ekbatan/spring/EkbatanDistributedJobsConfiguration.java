@@ -92,6 +92,7 @@ public class EkbatanDistributedJobsConfiguration {
         jobsConfig.pollingInterval.ifPresent(builder::pollInterval);
         jobsConfig.heartbeatInterval.ifPresent(builder::heartbeatInterval);
         jobsConfig.shutdownMaxWait.ifPresent(builder::shutdownMaxWait);
+        jobsConfig.schema.ifPresent(builder::schema);
         return builder.withJobs(jobs).build();
     }
 

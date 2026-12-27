@@ -186,10 +186,12 @@ errors.log.include.messages=false
 
 Kafka Connect's built-in `errors.deadletterqueue.topic.name` is documented for sink connector records and their transforms/converters. For Debezium source SMT failures, only set DLQ properties if your Connect distribution explicitly supports source-side DLQs; otherwise rely on Connect logs/metrics plus the durable `eventlog.events` row, and put DLQ handling in the downstream router/consumer.
 
-### Other shipping options (not wired up, but valid)
+### Other shipping options (expected to work, not tested)
+
+Only Debezium with Kafka Connect and Kafka is tested. These should work too, because nothing in the transforms or the `ActionEvent` schemas depends on the broker, but none of them has been run:
 
 - **Background poller** — a job that `SELECT ... FROM eventlog.events WHERE ... FOR UPDATE SKIP LOCKED`, publishes, deletes/marks-published. Works with any broker. No CDC needed.
-- **Debezium Server → Pulsar / NATS / Kinesis** — same CDC idea, different sink. The SMTs and the `ActionEvent` schemas are broker-agnostic.
+- **Debezium Server → Pulsar / NATS / Kinesis** — same CDC idea, different sink.
 - **Pulsar + Pulsar IO** — analogous to Kafka Connect.
 
 If you're building one of these, the `action-event/*` modules give you the wire-format contracts; everything else is your glue.

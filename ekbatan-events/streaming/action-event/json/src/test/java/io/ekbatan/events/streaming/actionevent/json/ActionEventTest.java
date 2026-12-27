@@ -2,6 +2,8 @@ package io.ekbatan.events.streaming.actionevent.json;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -39,6 +41,45 @@ class ActionEventTest {
         assertThat(restored.payload).isEqualTo(original.payload);
         assertThat(restored.eventDate).isEqualTo(original.eventDate);
         assertThat(restored.delivered).isEqualTo(original.delivered);
+    }
+
+    /** What a consumer's event class reads back from {@link ActionEvent#payload}. */
+    record Deposit(BigDecimal amount, BigDecimal rate, BigDecimal big, BigInteger huge, double ratio) {}
+
+    /**
+     * A plain {@code new ObjectMapper()} reads a number with a fraction as a double, which turned
+     * {@code 120.50} into {@code 120.5} and cut {@code 0.123456789012345678} to 17 digits. The payload
+     * and the action params are read exactly whatever mapper the consumer uses - and the fields after
+     * them still land, so the parser is left where it should be.
+     */
+    @Test
+    void a_number_keeps_its_digits_whatever_mapper_reads_the_event() {
+        // GIVEN - the payload first, so every field after it shows the parser was left in place
+        var json = """
+                {"payload":{"amount":120.50,"rate":0.123456789012345678,
+                  "big":123456789012345678901234567890.123456789012345678901234567890,
+                  "huge":1180591620717411303424,"ratio":0.1},
+                 "actionParams":{"amount":19.99,"tiny":1E-7},
+                 "id":"0198f4a2-1c3d-7e4f-8a9b-0c1d2e3f4a5b","namespace":"wallet",
+                 "eventDate":"2026-08-02T10:15:30.123456Z","delivered":true}
+                """;
+
+        // WHEN
+        var event = MAPPER.readValue(json, ActionEvent.class);
+        var deposit = MAPPER.treeToValue(event.payload, Deposit.class);
+
+        // THEN
+        assertThat(deposit.amount()).isEqualTo(new BigDecimal("120.50"));
+        assertThat(deposit.rate()).isEqualTo(new BigDecimal("0.123456789012345678"));
+        assertThat(deposit.big())
+                .isEqualTo(new BigDecimal("123456789012345678901234567890.123456789012345678901234567890"));
+        assertThat(deposit.huge()).isEqualTo(BigInteger.TWO.pow(70));
+        assertThat(deposit.ratio()).isEqualTo(0.1);
+        assertThat(event.actionParams.get("amount").decimalValue()).isEqualTo(new BigDecimal("19.99"));
+        assertThat(event.actionParams.get("tiny").decimalValue()).isEqualTo(new BigDecimal("1E-7"));
+        assertThat(event.namespace).isEqualTo("wallet");
+        assertThat(event.eventDate).isEqualTo(Instant.parse("2026-08-02T10:15:30.123456Z"));
+        assertThat(event.delivered).isTrue();
     }
 
     /** A sentinel row - the nullable columns are null for an action that emitted no model event. */

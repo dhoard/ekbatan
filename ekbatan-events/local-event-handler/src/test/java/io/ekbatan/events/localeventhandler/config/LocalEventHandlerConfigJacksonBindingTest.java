@@ -38,6 +38,8 @@ class LocalEventHandlerConfigJacksonBindingTest {
         assertThat(cfg.handlingBatchSize).isEmpty();
         assertThat(cfg.handlingMaxBackoffCap).isEmpty();
         assertThat(cfg.handlingRetentionWindow).isEmpty();
+        assertThat(cfg.handlingHandlerTimeout).isEmpty();
+        assertThat(cfg.handlingHandlerTimeoutEnabled).isEmpty();
         assertThat(cfg.handling).isNotNull();
         assertThat(cfg.handling.enabled).isFalse();
     }
@@ -51,6 +53,8 @@ class LocalEventHandlerConfigJacksonBindingTest {
                 .handlingBatchSize(50)
                 .handlingMaxBackoffCap(Duration.ofSeconds(10))
                 .handlingRetentionWindow(Duration.ofHours(24))
+                .handlingHandlerTimeout(Duration.ofSeconds(90))
+                .handlingHandlerTimeoutEnabled(false)
                 .handling(LocalEventHandlerConfig.HandlingConfig.handlingConfig()
                         .enabled(true)
                         .build())
@@ -62,6 +66,8 @@ class LocalEventHandlerConfigJacksonBindingTest {
         assertThat(cfg.handlingBatchSize).contains(50);
         assertThat(cfg.handlingMaxBackoffCap).contains(Duration.ofSeconds(10));
         assertThat(cfg.handlingRetentionWindow).contains(Duration.ofHours(24));
+        assertThat(cfg.handlingHandlerTimeout).contains(Duration.ofSeconds(90));
+        assertThat(cfg.handlingHandlerTimeoutEnabled).contains(false);
         assertThat(cfg.handling.enabled).isTrue();
     }
 
@@ -85,6 +91,8 @@ class LocalEventHandlerConfigJacksonBindingTest {
         tree.put("handling-batch-size", "50");
         tree.put("handling-max-backoff-cap", "PT10S");
         tree.put("handling-retention-window", "PT24H");
+        tree.put("handling-handler-timeout", "PT2M");
+        tree.put("handling-handler-timeout-enabled", "false");
         tree.put("handling", Map.of("enabled", "true"));
 
         var cfg = MAPPER.convertValue(tree, LocalEventHandlerConfig.class);
@@ -95,6 +103,8 @@ class LocalEventHandlerConfigJacksonBindingTest {
         assertThat(cfg.handlingBatchSize).contains(50);
         assertThat(cfg.handlingMaxBackoffCap).contains(Duration.ofSeconds(10));
         assertThat(cfg.handlingRetentionWindow).contains(Duration.ofHours(24));
+        assertThat(cfg.handlingHandlerTimeout).contains(Duration.ofMinutes(2));
+        assertThat(cfg.handlingHandlerTimeoutEnabled).contains(false);
         assertThat(cfg.handling.enabled).isTrue();
     }
 
@@ -138,6 +148,38 @@ class LocalEventHandlerConfigJacksonBindingTest {
                 .hasMessage(message);
     }
 
+    /**
+     * The handler time limit came after every duration became ISO-8601, so a bare number never
+     * meant anything for it: refused, with no old meaning made up.
+     */
+    @Test
+    void a_bare_number_for_the_handler_timeout_is_refused_without_an_old_meaning() {
+        var message = "ekbatan.local-event-handler.handling-handler-timeout must be an ISO-8601 duration such as"
+                + " PT1M; a bare number is refused";
+
+        assertThatThrownBy(() -> MAPPER.convertValue(
+                        Map.<String, Object>of("handling-handler-timeout", 60), LocalEventHandlerConfig.class))
+                .rootCause()
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage(message);
+        assertThatThrownBy(() -> MAPPER.convertValue(
+                        Map.<String, Object>of("handling-handler-timeout", "60"), LocalEventHandlerConfig.class))
+                .rootCause()
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage(message);
+    }
+
+    @Test
+    void the_handler_timeout_switch_reads_only_true_or_false() {
+        assertThat(MAPPER.convertValue(
+                                Map.of("handling-handler-timeout-enabled", "true"), LocalEventHandlerConfig.class)
+                        .handlingHandlerTimeoutEnabled)
+                .contains(true);
+        assertThatThrownBy(() -> MAPPER.convertValue(
+                        Map.of("handling-handler-timeout-enabled", "off"), LocalEventHandlerConfig.class))
+                .hasMessageContaining("off");
+    }
+
     @Test
     void every_duration_reads_each_form_duration_parse_reads() {
         var tree = new LinkedHashMap<String, Object>();
@@ -145,6 +187,7 @@ class LocalEventHandlerConfigJacksonBindingTest {
         tree.put("handling-poll-delay", "PT0,15S");
         tree.put("handling-max-backoff-cap", "PT5M");
         tree.put("handling-retention-window", "P7D");
+        tree.put("handling-handler-timeout", "pt0.5s");
 
         var cfg = MAPPER.convertValue(tree, LocalEventHandlerConfig.class);
 
@@ -152,6 +195,7 @@ class LocalEventHandlerConfigJacksonBindingTest {
         assertThat(cfg.handlingPollDelay).contains(Duration.ofMillis(150));
         assertThat(cfg.handlingMaxBackoffCap).contains(Duration.ofMinutes(5));
         assertThat(cfg.handlingRetentionWindow).contains(Duration.ofDays(7));
+        assertThat(cfg.handlingHandlerTimeout).contains(Duration.ofMillis(500));
     }
 
     @Test

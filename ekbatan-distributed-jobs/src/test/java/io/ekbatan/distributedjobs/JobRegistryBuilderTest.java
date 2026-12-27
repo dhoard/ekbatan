@@ -106,6 +106,34 @@ class JobRegistryBuilderTest {
         assertThat(registry).isNotNull();
     }
 
+    /** {@code ekbatan.jobs.schema}'s rule, checked when the registry is built. */
+    @Test
+    void build_throws_whenTheSchemaBreaksTheRule() {
+        assertThatThrownBy(() -> jobRegistry()
+                        .connectionProvider(fakeConnectionProvider())
+                        .withJob(noopJob("daily-report"))
+                        .registerShutdownHook(false)
+                        .schema("Orders")
+                        .build())
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("schema must be 1 to 63 lowercase letters, digits or underscores, not starting with a"
+                        + " digit; got 'Orders'");
+    }
+
+    @Test
+    void build_succeeds_withASchemaOrWithout() {
+        for (var schema : new String[] {"orders_jobs", null}) {
+            var registry = jobRegistry()
+                    .connectionProvider(fakeConnectionProvider())
+                    .withJob(noopJob("daily-report"))
+                    .registerShutdownHook(false)
+                    .schema(schema)
+                    .build();
+
+            assertThat(registry).isNotNull();
+        }
+    }
+
     private static DistributedJob nullScheduleJob(String name) {
         return new DistributedJob() {
             @Override

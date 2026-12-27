@@ -10,6 +10,7 @@ import io.ekbatan.distributedjobs.config.JobsConfig;
 import io.micronaut.context.annotation.Bean;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.context.annotation.Secondary;
 import io.micronaut.context.event.ApplicationEventListener;
 import io.micronaut.context.event.ShutdownEvent;
 import io.micronaut.context.event.StartupEvent;
@@ -50,6 +51,7 @@ public class EkbatanDistributedJobsConfiguration {
     @Bean(preDestroy = "close")
     @Singleton
     @Named("ekbatanJobsConnectionProvider")
+    @Secondary
     public ConnectionProvider ekbatanJobsConnectionProvider(ShardingConfig shardingConfig) {
         var defaultMember = findDefaultMember(shardingConfig);
         var jobsConfig = defaultMember
@@ -78,6 +80,7 @@ public class EkbatanDistributedJobsConfiguration {
      */
     @Bean
     @Singleton
+    @Secondary
     public JobRegistry ekbatanJobRegistry(
             @Named("ekbatanJobsConnectionProvider") ConnectionProvider jobsConnectionProvider,
             JobsConfig jobsConfig,
@@ -88,6 +91,7 @@ public class EkbatanDistributedJobsConfiguration {
         jobsConfig.pollingInterval.ifPresent(builder::pollInterval);
         jobsConfig.heartbeatInterval.ifPresent(builder::heartbeatInterval);
         jobsConfig.shutdownMaxWait.ifPresent(builder::shutdownMaxWait);
+        jobsConfig.schema.ifPresent(builder::schema);
         return builder.withJobs(jobs).build();
     }
 

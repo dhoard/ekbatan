@@ -4,11 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.ekbatan.micronaut.EkbatanCoreConfiguration;
+import io.ekbatan.micronaut.EkbatanLocalEventHandlerConfiguration;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.env.Environment;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -140,6 +142,8 @@ class EkbatanMicronautKeySpellingTest {
                     fanout_poll_delay: PT0.2S
                     fanout_batch_size: 100
                     handling_poll_delay: PT0.3S
+                    handling_handler_timeout: PT2S
+                    handling_handler_timeout_enabled: false
                     handling:
                       enabled: true
                 """;
@@ -158,7 +162,53 @@ class EkbatanMicronautKeySpellingTest {
             assertThat(localEventHandler.fanoutPollDelay).contains(Duration.ofMillis(200));
             assertThat(localEventHandler.fanoutBatchSize).contains(100);
             assertThat(localEventHandler.handlingPollDelay).contains(Duration.ofMillis(300));
+            assertThat(localEventHandler.handlingHandlerTimeout).contains(Duration.ofSeconds(2));
+            assertThat(localEventHandler.handlingHandlerTimeoutEnabled).contains(false);
             assertThat(localEventHandler.handling.enabled).isTrue();
+        });
+    }
+
+    @Test
+    void the_handler_time_limit_and_its_switch_read_from_a_real_application_yml(@TempDir Path dir) throws IOException {
+        // GIVEN
+        var yaml = """
+                ekbatan:
+                  local-event-handler:
+                    handling-handler-timeout: PT2S
+                    handling-handler-timeout-enabled: false
+                """;
+
+        withApplicationYml(dir, yaml, env -> {
+            // WHEN
+            var localEventHandler = new EkbatanCoreConfiguration().ekbatanLocalEventHandlerConfig(env);
+
+            // THEN
+            assertThat(localEventHandler.handlingHandlerTimeout).contains(Duration.ofSeconds(2));
+            assertThat(localEventHandler.handlingHandlerTimeoutEnabled).contains(false);
+        });
+    }
+
+    @Test
+    void a_zero_handler_time_limit_in_a_real_application_yml_stops_the_handling_job(@TempDir Path dir)
+            throws IOException {
+        // GIVEN - zero is refused even with the limit turned off: the switch is the way to turn it off
+        var yaml = """
+                ekbatan:
+                  local-event-handler:
+                    handling-handler-timeout: PT0S
+                    handling-handler-timeout-enabled: false
+                """;
+
+        withApplicationYml(dir, yaml, env -> {
+            var localEventHandler = new EkbatanCoreConfiguration().ekbatanLocalEventHandlerConfig(env);
+
+            // WHEN / THEN - the starter builds the job from it, and the job refuses it; the limit is
+            // the first thing the job checks, so no database is needed to get there
+            assertThatThrownBy(() -> new EkbatanLocalEventHandlerConfiguration()
+                            .ekbatanEventHandlingJob(null, null, null, localEventHandler, Clock.systemUTC()))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("handlerTimeout must be more than zero (left out, it is 1 minute); to turn the"
+                            + " limit off, set handlerTimeoutEnabled to false");
         });
     }
 
@@ -351,6 +401,42 @@ class EkbatanMicronautKeySpellingTest {
             assertThatThrownBy(() -> new EkbatanCoreConfiguration().ekbatanShardingConfig(env))
                     .rootCause()
                     .hasMessage("maxLifetime must be an ISO-8601 duration such as PT30M; a bare number is refused");
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"eventlogSchema", "eventlog-schema", "eventlog_schema"})
+    void the_event_tables_schema_reaches_the_registry_from_a_real_application_yml(String key, @TempDir Path dir)
+            throws IOException {
+        // GIVEN
+        var yaml = """
+                ekbatan:
+                  sharding:
+                    %s: orders_eventlog
+                    defaultShard:
+                      group: 0
+                      member: 0
+                    groups:
+                      - group: 0
+                        name: default
+                        members:
+                          - member: 0
+                            configs:
+                              primaryConfig:
+                                jdbcUrl: jdbc:postgresql://h/db
+                """.formatted(key);
+
+        withApplicationYml(dir, yaml, env -> {
+            // WHEN
+            var config = new EkbatanCoreConfiguration().ekbatanShardingConfig(env);
+            try (var registry = new EkbatanCoreConfiguration().ekbatanDatabaseRegistry(config)) {
+                // THEN
+                assertThat(registry.eventlogSchema).isEqualTo("orders_eventlog");
+                if (key.equals("eventlog-schema")) {
+                    // printed for the comparison with the Python and Rust ports
+                    System.out.println("PROBE config.eventlog_schema: " + registry.eventlogSchema);
+                }
+            }
         });
     }
 

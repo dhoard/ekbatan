@@ -110,6 +110,8 @@ public class EkbatanLocalEventHandlerConfiguration {
         localEventHandlerConfig.handlingBatchSize.ifPresent(builder::batchSize);
         localEventHandlerConfig.handlingMaxBackoffCap.ifPresent(builder::maxBackoffCap);
         localEventHandlerConfig.handlingRetentionWindow.ifPresent(builder::retentionWindow);
+        localEventHandlerConfig.handlingHandlerTimeout.ifPresent(builder::handlerTimeout);
+        localEventHandlerConfig.handlingHandlerTimeoutEnabled.ifPresent(builder::handlerTimeoutEnabled);
         return builder.build();
     }
 }

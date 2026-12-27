@@ -85,6 +85,13 @@ public abstract class DistributedJob {
      * job that loops over work items and cannot help one inside a single long call, and it narrows
      * the overlap window rather than closing it.
      *
+     * <p><strong>When a stop interrupts you, return - and leave the interrupt flag cleared.</strong>
+     * A stop that runs out of patience interrupts this thread. Returning obeys it. Do not put the
+     * flag back with {@code Thread.currentThread().interrupt()} before returning, as the usual Java
+     * habit has it: db-scheduler records the run's end on this same thread, and a leftover flag
+     * closes the connection under that write. db-scheduler then logs that it could not record the
+     * end, and the row can stay picked until it is declared dead.
+     *
      * @param ctx the db-scheduler execution context carrying timing, retry metadata, and - via
      *     {@code getCurrentlyExecuting().getHeartbeatState()} - this execution's heartbeat standing.
      */

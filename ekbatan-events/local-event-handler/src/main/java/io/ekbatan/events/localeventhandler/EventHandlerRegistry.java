@@ -2,6 +2,7 @@ package io.ekbatan.events.localeventhandler;
 
 import io.ekbatan.core.domain.ModelEvent;
 import io.ekbatan.core.internal.Validate;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -9,6 +10,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -22,7 +24,8 @@ import java.util.Set;
  *       {@link #subscribersFor(String)} to learn which source events are actionable and
  *       which canonical handler names need notification rows for each event type.</li>
  *   <li>{@code EventHandlingJob} calls {@link #handlerFor(String)} to route a claimed
- *       delivery to the matching handler instance by canonical name or alias.</li>
+ *       delivery to the matching handler instance by canonical name or alias, and
+ *       {@link #timeoutFor(String)} for that handler's own time limit.</li>
  * </ul>
  *
  * <p>These methods are public for cross-package access from the framework's job classes;
@@ -32,10 +35,12 @@ import java.util.Set;
 public final class EventHandlerRegistry {
 
     private final Map<String, EventHandler<?>> handlersByLookupName;
+    private final Map<String, Duration> timeoutsByLookupName;
     private final Map<String, List<String>> namesByEventType;
 
     private EventHandlerRegistry(Builder builder) {
         this.handlersByLookupName = Map.copyOf(builder.handlersByLookupName);
+        this.timeoutsByLookupName = Map.copyOf(builder.timeoutsByLookupName);
         final var namesByEventType = new LinkedHashMap<String, List<String>>();
         builder.namesByEventType.forEach((type, names) -> namesByEventType.put(type, List.copyOf(names)));
         this.namesByEventType = Collections.unmodifiableMap(namesByEventType);
@@ -81,10 +86,24 @@ public final class EventHandlerRegistry {
         return handlersByLookupName.get(handlerName);
     }
 
+    /**
+     * Framework hook used by {@code EventHandlingJob}: the time limit the handler registered
+     * under {@code handlerName} or one of its aliases declared through
+     * {@link EventHandler#timeout()}, as it was checked at registration. Empty when that handler
+     * declared none - the job's own limit applies - or when no such handler is registered.
+     *
+     * @param handlerName the cluster-stable handler name from {@code event_notifications}.
+     * @return the handler's own time limit, or empty.
+     */
+    public Optional<Duration> timeoutFor(String handlerName) {
+        return Optional.ofNullable(timeoutsByLookupName.get(handlerName));
+    }
+
     /** Fluent builder for {@link EventHandlerRegistry}. Obtain via {@link #eventHandlerRegistry()}. */
     public static final class Builder {
 
         private final Map<String, EventHandler<?>> handlersByLookupName = new HashMap<>();
+        private final Map<String, Duration> timeoutsByLookupName = new HashMap<>();
         private final Map<String, Class<?>> eventTypesBySimpleName = new HashMap<>();
         private final Map<String, List<String>> namesByEventType = new LinkedHashMap<>();
 
@@ -105,6 +124,14 @@ public final class EventHandlerRegistry {
 
             rejectDuplicateLookupName(name);
 
+            // Read once and checked here, at startup, so a limit of zero is a refusal naming the
+            // handler rather than a notification that fails on every attempt for a week.
+            final var timeout = Validate.notNull(handler.timeout(), "handler.timeout() cannot be null");
+            if (timeout.isPresent() && (timeout.get().isZero() || timeout.get().isNegative())) {
+                throw new IllegalArgumentException("Handler '" + name + "' returned a timeout() of " + timeout.get()
+                        + "; it must be more than zero, or Optional.empty() to use the job's handlerTimeout");
+            }
+
             final var previousEventType = eventTypesBySimpleName.get(eventTypeSimpleName);
             if (previousEventType != null && !previousEventType.equals(eventType)) {
                 throw new IllegalArgumentException("Event type simple name collision: "
@@ -117,6 +144,7 @@ public final class EventHandlerRegistry {
 
             eventTypesBySimpleName.put(eventTypeSimpleName, eventType);
             handlersByLookupName.put(name, handler);
+            timeout.ifPresent(limit -> timeoutsByLookupName.put(name, limit));
             for (var alias : Validate.notNull(handler.aliases(), "handler.aliases() cannot be null")) {
                 final var validAlias = Validate.notBlank(alias, "handler.aliases() cannot contain blank values");
                 if (validAlias.equals(name)) {
@@ -124,6 +152,7 @@ public final class EventHandlerRegistry {
                 }
                 rejectDuplicateLookupName(validAlias);
                 handlersByLookupName.put(validAlias, handler);
+                timeout.ifPresent(limit -> timeoutsByLookupName.put(validAlias, limit));
             }
             namesByEventType
                     .computeIfAbsent(eventTypeSimpleName, _ -> new ArrayList<>())

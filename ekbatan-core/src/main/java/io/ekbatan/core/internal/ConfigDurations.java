@@ -46,6 +46,21 @@ public final class ConfigDurations {
     }
 
     /**
+     * Reads a setting held as a {@link Duration}, as {@link #parse} does, for a setting that came
+     * after every duration became ISO-8601 and so never took a bare number: one is refused without
+     * an old meaning to convert from, which would be made up.
+     *
+     * @param setting the setting's name, as the message should show it.
+     * @param example a typical value in ISO-8601, shown in the message.
+     * @param text the value as written; {@code null} or blank means not set.
+     * @return the duration, or empty when not set.
+     * @throws IllegalArgumentException if the value is not an ISO-8601 duration.
+     */
+    public static Optional<Duration> parseNew(String setting, String example, String text) {
+        return read(setting, example, Optional.empty(), text);
+    }
+
+    /**
      * @param bareNumberUnit what a bare number used to mean for this setting; empty for a setting
      *     that never took one, whose message then gives no old meaning.
      */

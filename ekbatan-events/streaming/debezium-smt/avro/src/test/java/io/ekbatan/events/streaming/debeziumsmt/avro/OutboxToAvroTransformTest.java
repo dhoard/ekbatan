@@ -46,6 +46,19 @@ class OutboxToAvroTransformTest {
     private static final String PAYLOAD_JSON =
             "{\"name\":\"Ada\",\"amount\":77.10,\"at\":\"" + WHEN + "\",\"ref\":\"ORDER-123\"}";
 
+    /** Text that must pass every step unchanged: Persian, an emoji, a quote, a backslash, a newline, U+0001. */
+    static final String AWKWARD_TEXT =
+            "Persian: \u0633\u0644\u0627\u0645, emoji: \uD83D\uDE42, quotes: \"q\", backslash: \\, newline: \n, control: \u0001";
+
+    /** The awkward event as Ekbatan's Jackson writes it: {@code 0.0000001} as {@code 1E-7}. */
+    static final String AWKWARD_JSON = "{\"modelId\":\"w-1\",\"modelName\":\"Widget\",\"trailingZero\":120.50,"
+            + "\"eighteenDecimals\":0.123456789012345678,"
+            + "\"fiftyDecimals\":3.14159265358979323846264338327950288419716939937510,"
+            + "\"sixtyDigits\":123456789012345678901234567890.123456789012345678901234567890,"
+            + "\"tiny\":1E-7,\"negative\":-0.01,\"hugeWhole\":1180591620717411303424,"
+            + "\"largestLong\":9223372036854775807,\"aDouble\":0.1,"
+            + "\"text\":\"Persian: \u0633\u0644\u0627\u0645, emoji: \uD83D\uDE42, quotes: \\\"q\\\", backslash: \\\\, newline: \\n, control: \\u0001\"}";
+
     private static Path actionEventSchemaPath;
     private static Schema actionEventSchema;
 
@@ -459,6 +472,84 @@ class OutboxToAvroTransformTest {
                 .isEqualByComparingTo(new java.math.BigDecimal("77.10"));
         // The regression: text in a ["null","long","string"] union used to arrive as 0.
         assertThat(payload.get("ref").toString()).isEqualTo("ORDER-123");
+    }
+
+    /**
+     * The awkward event: numbers a double cannot hold, written as Ekbatan writes them. The transform
+     * read the payload with a plain mapper, so every number with a fraction was a double before its
+     * decimal field saw it: {@code 0.123456789012345678} reached Kafka as {@code 0.123456789012345680}
+     * with no error, because the double still fit the schema's scale.
+     */
+    @Test
+    void the_awkward_event_reaches_avro_with_every_digit() throws Exception {
+        var schemaPath = tempDir.resolve("AwkwardEvent.avsc");
+        Files.writeString(schemaPath, """
+                {
+                  "type": "record",
+                  "name": "AwkwardEvent",
+                  "namespace": "wallet.avro",
+                  "fields": [
+                    {"name": "modelId", "type": "string"},
+                    {"name": "modelName", "type": "string"},
+                    {"name": "trailingZero", "type":
+                      {"type": "bytes", "logicalType": "decimal", "precision": 5, "scale": 2}},
+                    {"name": "eighteenDecimals", "type":
+                      {"type": "bytes", "logicalType": "decimal", "precision": 18, "scale": 18}},
+                    {"name": "fiftyDecimals", "type":
+                      {"type": "bytes", "logicalType": "decimal", "precision": 51, "scale": 50}},
+                    {"name": "sixtyDigits", "type":
+                      {"type": "bytes", "logicalType": "decimal", "precision": 60, "scale": 30}},
+                    {"name": "tiny", "type":
+                      {"type": "bytes", "logicalType": "decimal", "precision": 7, "scale": 7}},
+                    {"name": "negative", "type":
+                      {"type": "bytes", "logicalType": "decimal", "precision": 3, "scale": 2}},
+                    {"name": "hugeWhole", "type":
+                      {"type": "bytes", "logicalType": "decimal", "precision": 22, "scale": 0}},
+                    {"name": "largestLong", "type": "long"},
+                    {"name": "aDouble", "type": "double"},
+                    {"name": "text", "type": "string"}
+                  ]
+                }
+                """);
+        var transform = configuredTransform(
+                Map.of(OutboxToAvroTransform.SCHEMAS_CONFIG, "wallet.avro.AwkwardEvent:" + schemaPath));
+        var row = replaceColumn(
+                replaceColumn(
+                        postgresRow(),
+                        "event_type",
+                        org.apache.kafka.connect.data.Schema.OPTIONAL_STRING_SCHEMA,
+                        "AwkwardEvent"),
+                "payload",
+                org.apache.kafka.connect.data.Schema.OPTIONAL_STRING_SCHEMA,
+                AWKWARD_JSON);
+
+        var envelope = decode(transform.apply(record(row)));
+        var payloadBuffer = (ByteBuffer) envelope.get("payload");
+        var payloadBytes = new byte[payloadBuffer.remaining()];
+        payloadBuffer.duplicate().get(payloadBytes);
+        var payload = new BinaryMessageDecoder<GenericRecord>(
+                        GenericData.get(), new Schema.Parser().parse(Files.readString(schemaPath)))
+                .decode(payloadBytes);
+
+        assertThat(decimal(payload, "trailingZero", 2)).isEqualTo(new java.math.BigDecimal("120.50"));
+        assertThat(decimal(payload, "eighteenDecimals", 18))
+                .isEqualTo(new java.math.BigDecimal("0.123456789012345678"));
+        assertThat(decimal(payload, "fiftyDecimals", 50))
+                .isEqualTo(new java.math.BigDecimal("3.14159265358979323846264338327950288419716939937510"));
+        assertThat(decimal(payload, "sixtyDigits", 30))
+                .isEqualTo(new java.math.BigDecimal("123456789012345678901234567890.123456789012345678901234567890"));
+        assertThat(decimal(payload, "tiny", 7)).isEqualTo(new java.math.BigDecimal("0.0000001"));
+        assertThat(decimal(payload, "negative", 2)).isEqualTo(new java.math.BigDecimal("-0.01"));
+        assertThat(decimal(payload, "hugeWhole", 0)).isEqualTo(new java.math.BigDecimal("1180591620717411303424"));
+        assertThat(payload.get("largestLong")).isEqualTo(Long.MAX_VALUE);
+        assertThat(payload.get("aDouble")).isEqualTo(0.1);
+        assertThat(payload.get("text").toString()).isEqualTo(AWKWARD_TEXT);
+        // The action params travel as the row's own text, untouched.
+        assertThat(envelope.get("action_params").toString()).isEqualTo("{\"amount\":\"5.00\"}");
+    }
+
+    private static java.math.BigDecimal decimal(GenericRecord record, String field, int scale) {
+        return new java.math.BigDecimal(new java.math.BigInteger(((ByteBuffer) record.get(field)).array()), scale);
     }
 
     @Test

@@ -13,6 +13,7 @@ import io.ekbatan.distributedjobs.config.JobsConfig;
 import io.ekbatan.events.localeventhandler.config.LocalEventHandlerConfig;
 import io.micronaut.context.annotation.Bean;
 import io.micronaut.context.annotation.Factory;
+import io.micronaut.context.annotation.Secondary;
 import io.micronaut.context.env.Environment;
 import io.micronaut.core.naming.NameUtils;
 import io.micronaut.core.naming.conventions.StringConvention;
@@ -62,10 +63,14 @@ public class EkbatanCoreConfiguration {
      * up without any extra module registration.
      *
      * @param environment Micronaut's environment, source of the {@code ekbatan.sharding.*} keys.
+     * <p>{@code @Secondary}: an application's own {@link ShardingConfig} bean takes this one's place, and
+     * the {@code ekbatan.sharding.*} keys are then not read.
+     *
      * @return the parsed {@link ShardingConfig} for the running application.
      */
     @Bean
     @Singleton
+    @Secondary
     public ShardingConfig ekbatanShardingConfig(Environment environment) {
         var flat = environment.getProperties("ekbatan.sharding", StringConvention.CAMEL_CASE);
         if (flat.isEmpty()) {
@@ -135,6 +140,7 @@ public class EkbatanCoreConfiguration {
      */
     @Bean
     @Singleton
+    @Secondary
     public JobsConfig ekbatanJobsConfig(Environment environment) {
         return bindOptionalSubtree(environment, "ekbatan.jobs", JobsConfig.class, JobsConfig.defaults());
     }
@@ -149,6 +155,7 @@ public class EkbatanCoreConfiguration {
      */
     @Bean
     @Singleton
+    @Secondary
     public LocalEventHandlerConfig ekbatanLocalEventHandlerConfig(Environment environment) {
         return bindOptionalSubtree(
                 environment,
@@ -186,11 +193,14 @@ public class EkbatanCoreConfiguration {
     /**
      * Builds the {@link DatabaseRegistry} that owns connection pools for every shard member.
      *
+     * <p>{@code @Secondary}: an application's own {@link DatabaseRegistry} bean takes this one's place.
+     *
      * @param shardingConfig the sharding topology resolved from configuration.
      * @return a registry that opens pools eagerly; Micronaut closes it via {@code preDestroy="close"}.
      */
     @Bean(preDestroy = "close")
     @Singleton
+    @Secondary
     public DatabaseRegistry ekbatanDatabaseRegistry(ShardingConfig shardingConfig) {
         return DatabaseRegistry.fromConfig(shardingConfig);
     }
@@ -198,6 +208,7 @@ public class EkbatanCoreConfiguration {
     /** {@return the framework's default UTC {@link Clock}; override with your own {@code @Bean Clock} for tests} */
     @Bean
     @Singleton
+    @Secondary
     public Clock ekbatanClock() {
         return Clock.systemUTC();
     }
@@ -205,6 +216,7 @@ public class EkbatanCoreConfiguration {
     /** {@return the application-facing Jackson 3 {@link JsonMapper} used for event payload serialization} */
     @Bean
     @Singleton
+    @Secondary
     public JsonMapper ekbatanJsonMapper() {
         return JsonMapper.builder().build();
     }
@@ -218,6 +230,7 @@ public class EkbatanCoreConfiguration {
      */
     @Bean
     @Singleton
+    @Secondary
     public RepositoryRegistry ekbatanRepositoryRegistry(List<AbstractRepository<?, ?, ?, ?>> repositories) {
         return RepositoryRegistry.Builder.repositoryRegistry()
                 .withRepositories(repositories)
@@ -238,6 +251,7 @@ public class EkbatanCoreConfiguration {
     @Bean
     @Singleton
     @SuppressWarnings({"unchecked", "rawtypes"})
+    @Secondary
     public ActionRegistry ekbatanActionRegistry(List<Action<?, ?>> actions) {
         return (ActionRegistry) ActionRegistry.Builder.actionRegistry()
                 .withActions((List) actions)
@@ -261,6 +275,7 @@ public class EkbatanCoreConfiguration {
      */
     @Bean
     @Singleton
+    @Secondary
     public ActionExecutor ekbatanActionExecutor(
             EkbatanProperties properties,
             DatabaseRegistry databaseRegistry,

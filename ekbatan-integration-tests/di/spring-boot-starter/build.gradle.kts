@@ -63,6 +63,8 @@ dependencies {
     testImplementation("org.testcontainers:testcontainers-junit-jupiter:${project.property("testcontainersVersion")}")
     testImplementation("org.testcontainers:testcontainers-postgresql:${project.property("testcontainersVersion")}")
     testImplementation("org.springframework.boot:spring-boot-starter-test:${project.property("springBootVersion")}")
+    // SpringBootJacksonOffsetTest starts Spring Boot's Jackson auto-configuration on its own.
+    testImplementation("org.springframework.boot:spring-boot-jackson:${project.property("springBootVersion")}")
     testImplementation("org.awaitility:awaitility:${project.property("awaitilityVersion")}")
 }
 

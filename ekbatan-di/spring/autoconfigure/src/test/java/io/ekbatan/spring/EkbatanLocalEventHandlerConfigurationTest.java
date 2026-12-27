@@ -96,6 +96,47 @@ class EkbatanLocalEventHandlerConfigurationTest {
                 });
     }
 
+    @Test
+    void theHandlingJobIsBuiltWithTheHandlerTimeLimitAndItsSwitchFromConfiguration() {
+        // the real handling job, built by the starter from these settings
+        contextRunner
+                .withInitializer(ctx -> AutoConfigurationPackages.register(
+                        (BeanDefinitionRegistry) ctx.getBeanFactory(),
+                        FixtureEventHandler.class.getPackage().getName()))
+                .withUserConfiguration(StubFanoutConfig.class)
+                .withPropertyValues(shardingProperties())
+                .withPropertyValues(
+                        "ekbatan.local-event-handler.handling.enabled=true",
+                        "ekbatan.local-event-handler.handling-handler-timeout=PT2S",
+                        "ekbatan.local-event-handler.handling-handler-timeout-enabled=false")
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    assertThat(ctx).hasSingleBean(EventHandlingJob.class);
+                });
+    }
+
+    @Test
+    void aZeroHandlerTimeLimitStopsTheApplicationEvenWithTheLimitTurnedOff() {
+        contextRunner
+                .withInitializer(ctx -> AutoConfigurationPackages.register(
+                        (BeanDefinitionRegistry) ctx.getBeanFactory(),
+                        FixtureEventHandler.class.getPackage().getName()))
+                .withUserConfiguration(StubFanoutConfig.class)
+                .withPropertyValues(shardingProperties())
+                .withPropertyValues(
+                        "ekbatan.local-event-handler.handling.enabled=true",
+                        "ekbatan.local-event-handler.handling-handler-timeout=PT0S",
+                        "ekbatan.local-event-handler.handling-handler-timeout-enabled=false")
+                .run(ctx -> {
+                    assertThat(ctx).hasFailed();
+                    assertThat(ctx.getStartupFailure())
+                            .rootCause()
+                            .isInstanceOf(IllegalArgumentException.class)
+                            .hasMessage("handlerTimeout must be more than zero (left out, it is 1 minute); to turn"
+                                    + " the limit off, set handlerTimeoutEnabled to false");
+                });
+    }
+
     private static String[] shardingProperties() {
         return new String[] {
             "ekbatan.sharding.defaultShard.group=0",

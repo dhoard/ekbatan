@@ -1,6 +1,9 @@
 package io.ekbatan.events.streaming.debeziumsmt.avro;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import io.ekbatan.events.streaming.debeziumsmt.common.ActionEventFields;
 import io.ekbatan.events.streaming.debeziumsmt.common.OutboxColumns;
 import io.ekbatan.events.streaming.debeziumsmt.common.OutboxRecords;
@@ -82,7 +85,17 @@ public class OutboxToAvroTransform<R extends ConnectRecord<R>> implements Transf
 
     private static final Logger LOG = LoggerFactory.getLogger(OutboxToAvroTransform.class);
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    /**
+     * Reads a number with a fraction as written, not as a double: a plain {@code new ObjectMapper()}
+     * turned {@code 0.123456789012345678} into {@code 0.12345678901234568} before {@link JsonToAvro}
+     * saw it, and a decimal field then took that value silently - its check against rounding could not
+     * see digits that were already gone. Trailing zeros are kept too, so the tree holds the text's own
+     * number.
+     */
+    static final ObjectMapper PAYLOAD_READER = JsonMapper.builder()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
+            .build();
 
     /** Payload JSON to Avro. Warnings go through the same warn-once set as everything else. */
     private final JsonToAvro jsonToAvro = new JsonToAvro(this::warnOnceAbout);
@@ -223,7 +236,7 @@ public class OutboxToAvroTransform<R extends ConnectRecord<R>> implements Transf
                     + new java.util.TreeSet<>(schemasByQualifiedName.keySet()));
         }
         try {
-            final var json = objectMapper.readTree(payloadJson);
+            final var json = PAYLOAD_READER.readTree(payloadJson);
             final var record = jsonToAvro.convert(json, schema, qualifiedName);
             return writeBinary(schema, record);
         } catch (IOException e) {

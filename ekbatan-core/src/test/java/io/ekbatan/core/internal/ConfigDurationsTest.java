@@ -130,6 +130,24 @@ class ConfigDurationsTest {
                 .hasMessage("poolTimeout must be an ISO-8601 duration such as PT30S; a bare number is refused");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"60", "0", "-5", "1.5"})
+    void new_duration_refuses_a_bare_number_without_an_old_meaning(String written) {
+        assertThatThrownBy(() -> ConfigDurations.parseNew("handlerTimeout", "PT1M", written))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("handlerTimeout must be an ISO-8601 duration such as PT1M; a bare number is refused");
+    }
+
+    @Test
+    void new_duration_reads_and_refuses_everything_else_as_parse_does() {
+        assertThat(ConfigDurations.parseNew("handlerTimeout", "PT1M", " PT0.5S "))
+                .contains(Duration.ofMillis(500));
+        assertThat(ConfigDurations.parseNew("handlerTimeout", "PT1M", " ")).isEmpty();
+        assertThat(ConfigDurations.parseNew("handlerTimeout", "PT1M", null)).isEmpty();
+        assertThatThrownBy(() -> ConfigDurations.parseNew("handlerTimeout", "PT1M", "1m"))
+                .hasMessage("handlerTimeout must be an ISO-8601 duration such as PT1M, but was '1m'");
+    }
+
     @Test
     void new_millis_reads_and_refuses_everything_else_as_millis_does() {
         assertThat(ConfigDurations.parseNewMillis("poolTimeout", "PT30S", " PT5S "))
