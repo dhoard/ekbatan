@@ -14,9 +14,11 @@ import io.ekbatan.core.action.ActionExecutor;
 import io.ekbatan.core.persistence.TransactionManager;
 import io.ekbatan.flyway.FlywayMigrator;
 import io.ekbatan.test.event_pipeline.common.router.EventRoute;
+import io.ekbatan.test.event_pipeline.common.wallet.action.WalletAwkwardAction;
 import io.ekbatan.test.event_pipeline.common.wallet.action.WalletCreateAction;
 import io.ekbatan.test.event_pipeline.common.wallet.action.WalletDepositMoneyAction;
 import io.ekbatan.test.event_pipeline.common.wallet.models.Wallet;
+import io.ekbatan.test.event_pipeline.common.wallet.models.events.WalletAwkwardEvent;
 import io.ekbatan.test.event_pipeline.common.wallet.repository.WalletRepository;
 import io.ekbatan.test.event_pipeline.json.router.EventRouter;
 import io.ekbatan.test.event_pipeline.json.streaming.RetryingEventConsumer;
@@ -98,6 +100,7 @@ class EventStreamingIntegrationTest {
         var actionRegistry = actionRegistry()
                 .withAction(WalletCreateAction.class, new WalletCreateAction(Clock.systemUTC()))
                 .withAction(WalletDepositMoneyAction.class, new WalletDepositMoneyAction(Clock.systemUTC(), walletRepo))
+                .withAction(WalletAwkwardAction.class, new WalletAwkwardAction(Clock.systemUTC(), walletRepo))
                 .build();
 
         executor = actionExecutor()
@@ -228,6 +231,39 @@ class EventStreamingIntegrationTest {
                 .isEqualTo("Both Wallet");
         assertThat(eventConsumer.getHandled().getFirst().payload.get("name").asString())
                 .isEqualTo("Both Wallet");
+    }
+
+    /**
+     * The awkward event - numbers a double cannot hold, text with every awkward kind of character -
+     * through Debezium's JSON, the router and the consumer's mapping onto {@code ActionEvent}: every
+     * value as written. PostgreSQL's jsonb keeps the values (its text is its own: keys sorted,
+     * {@code 1E-7} as {@code 0.0000001}).
+     */
+    @Test
+    void the_awkward_event_reaches_the_consumer_exactly() throws Exception {
+        // GIVEN
+        var consumer = new RetryingEventConsumer(
+                KAFKA.getBootstrapServers(), MODEL_TOPIC, "test-awkward", _ -> {}, DLQ_TOPIC, 3);
+        consumer.start();
+
+        // WHEN
+        var wallet = executor.execute(
+                () -> "test-user", WalletCreateAction.class, new WalletCreateAction.Params("Awkward Wallet"));
+        executor.execute(() -> "test-user", WalletAwkwardAction.class, WalletAwkwardAction.Params.of(wallet.id));
+
+        // THEN
+        waitForEvents(consumer::getHandled, 2);
+        consumer.close();
+        var awkward = consumer.getHandled().stream()
+                .filter(event -> "WalletAwkwardEvent".equals(event.eventType))
+                .findFirst()
+                .orElseThrow();
+        assertThat(new ObjectMapper()
+                        .treeToValue(awkward.payload, WalletAwkwardEvent.class)
+                        .values())
+                .isEqualTo(new WalletAwkwardEvent(wallet.id).values());
+        assertThat(awkward.actionParams.get("eighteenDecimals").decimalValue())
+                .isEqualTo(new java.math.BigDecimal("0.123456789012345678"));
     }
 
     @Test

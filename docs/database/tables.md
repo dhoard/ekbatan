@@ -13,7 +13,7 @@ Use this page as the table map. The individual table pages contain the full DDL 
 | [`eventlog.event_notifications`](tables/event-notifications.md) | Optional. Only when you use `ekbatan-local-event-handler`, either to handle events locally or to publish from a local handler. | `EventFanoutJob` creates rows; `EventHandlingJob` updates rows. | `EventNotification` |
 | [`scheduled_tasks`](tables/scheduled-tasks.md) | Optional. Only when you use `ekbatan-distributed-jobs`, or any module built on it such as `ekbatan-local-event-handler`. | db-scheduler, through Ekbatan's `JobRegistry` facade. | No Ekbatan model; db-scheduler owns this table. |
 
-On PostgreSQL, `eventlog` is a schema inside the application database. On MySQL and MariaDB, `eventlog` is a separate database because those engines treat "schema" and "database" as the same namespace. `scheduled_tasks` lives in the application database, not under `eventlog`.
+On PostgreSQL, `eventlog` is a schema inside the application database. On MySQL and MariaDB, `eventlog` is a separate database because those engines treat "schema" and "database" as the same namespace, so every service on one server needs its own name for it. `eventlog` is the default; `ekbatan.sharding.eventlog-schema` sets another ([The schema's name](tables/events.md#the-schemas-name)). `scheduled_tasks` lives in the application database, not under `eventlog`.
 
 In a sharded application, each physical shard gets its own copy of these tables. `FlywayMigrator.migrate(shardingConfig)` applies the same migrations to every configured shard.
 

@@ -376,6 +376,21 @@ class EkbatanCoreConfigurationTest {
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("Failed to bind 'ekbatan.jobs'");
         }
+
+        @Test
+        void bindsTheSchemaKey() {
+            assertThat(bindJobs(Map.of("ekbatan.jobs.schema", "orders_jobs")).schema)
+                    .contains("orders_jobs");
+            assertThat(bindJobs(Map.of()).schema).isEmpty();
+        }
+
+        @Test
+        void refusesASchemaBreakingTheRule() {
+            assertThatThrownBy(() -> bindJobs(Map.of("ekbatan.jobs.schema", "Orders")))
+                    .rootCause()
+                    .hasMessage("schema must be 1 to 63 lowercase letters, digits or underscores, not starting with a"
+                            + " digit; got 'Orders'");
+        }
     }
 
     /**
@@ -397,7 +412,24 @@ class EkbatanCoreConfigurationTest {
         void returnsDefaults_whenSubtreeAbsent() {
             var cfg = bindLeh(Map.of());
             assertThat(cfg.fanoutPollDelay).isEmpty();
+            assertThat(cfg.handlingHandlerTimeout).isEmpty();
+            assertThat(cfg.handlingHandlerTimeoutEnabled).isEmpty();
             assertThat(cfg.handling.enabled).isFalse();
+        }
+
+        @Test
+        void bindsTheHandlerTimeLimitInEitherSpelling() {
+            var kebab = bindLeh(Map.of(
+                    "ekbatan.local-event-handler.handling-handler-timeout", "PT2M",
+                    "ekbatan.local-event-handler.handling-handler-timeout-enabled", "false"));
+            var camel = bindLeh(Map.of(
+                    "ekbatan.localEventHandler.handlingHandlerTimeout", "PT2M",
+                    "ekbatan.localEventHandler.handlingHandlerTimeoutEnabled", "false"));
+
+            for (var cfg : java.util.List.of(kebab, camel)) {
+                assertThat(cfg.handlingHandlerTimeout).contains(Duration.ofMinutes(2));
+                assertThat(cfg.handlingHandlerTimeoutEnabled).contains(false);
+            }
         }
 
         @Test
@@ -671,14 +703,198 @@ class EkbatanCoreConfigurationTest {
         }
 
         @Test
+        void a_bare_handler_timeout_is_refused_without_an_old_unit() {
+            // the handler time limit came after every duration became ISO-8601: no old meaning
+            for (Object written : java.util.List.<Object>of("60", 60)) {
+                var env = environment(Map.of("ekbatan.local-event-handler.handling-handler-timeout", written));
+                assertThatThrownBy(() -> new EkbatanCoreConfiguration().ekbatanLocalEventHandlerConfig(env))
+                        .isInstanceOf(IllegalStateException.class)
+                        .hasMessageStartingWith("Failed to bind 'ekbatan.")
+                        .rootCause()
+                        .hasMessage("ekbatan.local-event-handler.handling-handler-timeout must be an ISO-8601"
+                                + " duration such as PT1M; a bare number is refused");
+            }
+        }
+
+        @Test
         void the_local_event_handler_durations_read_iso_8601() {
             var cfg = new EkbatanCoreConfiguration()
                     .ekbatanLocalEventHandlerConfig(environment(Map.of(
                             "ekbatan.local-event-handler.handling-max-backoff-cap", "PT5M",
-                            "ekbatan.local-event-handler.handling-retention-window", "P7D")));
+                            "ekbatan.local-event-handler.handling-retention-window", "P7D",
+                            "ekbatan.local-event-handler.handling-handler-timeout", "PT0.5S")));
 
             assertThat(cfg.handlingMaxBackoffCap).contains(Duration.ofMinutes(5));
             assertThat(cfg.handlingRetentionWindow).contains(Duration.ofDays(7));
+            assertThat(cfg.handlingHandlerTimeout).contains(Duration.ofMillis(500));
+        }
+    }
+
+    /**
+     * The schema that holds the event tables: the key reaches the registry the starter builds, and
+     * an app's own {@link ShardingConfig} or {@link DatabaseRegistry} bean wins over it. The
+     * registry here is real - pools to a host nobody connects to - so only the executor is mocked.
+     */
+    @Nested
+    class EventlogSchemaSetting {
+
+        private static final String PRIMARY = "ekbatan.sharding.groups[0].members[0].configs.primaryConfig.";
+
+        private static final String[] MINIMAL = {
+            "ekbatan.sharding.defaultShard.group=0",
+            "ekbatan.sharding.defaultShard.member=0",
+            "ekbatan.sharding.groups[0].group=0",
+            "ekbatan.sharding.groups[0].name=global",
+            "ekbatan.sharding.groups[0].members[0].member=0",
+            PRIMARY + "jdbcUrl=jdbc:postgresql://primary:5432/db",
+            PRIMARY + "username=app"
+        };
+
+        private final ApplicationContextRunner withTheStartersRegistry = new ApplicationContextRunner()
+                .withConfiguration(
+                        AutoConfigurations.of(JacksonAutoConfiguration.class, EkbatanCoreConfiguration.class))
+                .withUserConfiguration(MockActionExecutorConfig.class);
+
+        @Test
+        void the_key_reaches_the_registry_in_either_spelling() {
+            for (var key : java.util.List.of("eventlog-schema", "eventlogSchema")) {
+                withTheStartersRegistry
+                        .withPropertyValues(MINIMAL)
+                        .withPropertyValues("ekbatan.sharding." + key + "=orders_eventlog")
+                        .run(ctx -> {
+                            assertThat(ctx).hasNotFailed();
+                            assertThat(ctx.getBean(ShardingConfig.class).eventlogSchema)
+                                    .as(key)
+                                    .isEqualTo("orders_eventlog");
+                            assertThat(ctx.getBean(DatabaseRegistry.class).eventlogSchema)
+                                    .as(key)
+                                    .isEqualTo("orders_eventlog");
+                        });
+            }
+        }
+
+        @Test
+        void the_registry_names_eventlog_when_the_key_is_left_out() {
+            withTheStartersRegistry.withPropertyValues(MINIMAL).run(ctx -> {
+                assertThat(ctx).hasNotFailed();
+                assertThat(ctx.getBean(DatabaseRegistry.class).eventlogSchema).isEqualTo("eventlog");
+            });
+        }
+
+        @Test
+        void a_name_breaking_the_rule_fails_startup_saying_why() {
+            withTheStartersRegistry
+                    .withPropertyValues(MINIMAL)
+                    .withPropertyValues("ekbatan.sharding.eventlog-schema=Orders")
+                    .run(ctx -> {
+                        assertThat(ctx).hasFailed();
+                        assertThat(ctx.getStartupFailure())
+                                .rootCause()
+                                .hasMessage("eventlogSchema must be 1 to 63 lowercase letters, digits or"
+                                        + " underscores, not starting with a digit; got 'Orders'");
+                    });
+        }
+
+        @Test
+        void a_snake_case_key_fails_startup_like_every_other_key() {
+            withTheStartersRegistry
+                    .withPropertyValues(MINIMAL)
+                    .withPropertyValues("ekbatan.sharding.eventlog_schema=orders_eventlog")
+                    .run(ctx -> {
+                        assertThat(ctx).hasFailed();
+                        assertThat(ctx.getStartupFailure()).rootCause().hasMessageContaining("eventlog_schema");
+                    });
+        }
+
+        @Test
+        void the_apps_own_sharding_config_bean_wins_over_the_key() {
+            withTheStartersRegistry
+                    .withPropertyValues(MINIMAL)
+                    .withPropertyValues("ekbatan.sharding.eventlog-schema=orders_eventlog")
+                    .withUserConfiguration(OwnShardingConfig.class)
+                    .run(ctx -> {
+                        assertThat(ctx).hasNotFailed();
+                        assertThat(ctx.getBean(DatabaseRegistry.class).eventlogSchema)
+                                .isEqualTo("own_eventlog");
+                    });
+        }
+
+        @Test
+        void the_apps_own_registry_bean_wins_over_the_key() {
+            withTheStartersRegistry
+                    .withPropertyValues(MINIMAL)
+                    .withPropertyValues("ekbatan.sharding.eventlog-schema=orders_eventlog")
+                    .withUserConfiguration(OwnDatabaseRegistry.class)
+                    .run(ctx -> {
+                        assertThat(ctx).hasNotFailed();
+                        assertThat(ctx.getBean(DatabaseRegistry.class).eventlogSchema)
+                                .isEqualTo("own_eventlog");
+                    });
+        }
+
+        @Test
+        void the_key_reads_from_a_real_application_properties(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+                throws java.io.IOException {
+            // GIVEN - the file an application ships, read by Spring's own loader
+            var file = dir.resolve("application.properties");
+            java.nio.file.Files.writeString(
+                    file, String.join("\n", MINIMAL) + "\nekbatan.sharding.eventlog-schema=orders_eventlog\n");
+            var env = new StandardEnvironment();
+            for (var source : new org.springframework.boot.env.PropertiesPropertySourceLoader()
+                    .load("application.properties", new org.springframework.core.io.FileSystemResource(file))) {
+                env.getPropertySources().addFirst(source);
+            }
+
+            // WHEN
+            var config = new EkbatanCoreConfiguration().ekbatanShardingConfig(env);
+
+            // THEN
+            assertThat(config.eventlogSchema).isEqualTo("orders_eventlog");
+        }
+    }
+
+    @Configuration
+    static class MockActionExecutorConfig {
+        @Bean
+        ActionExecutor mockActionExecutor() {
+            return mock(ActionExecutor.class);
+        }
+    }
+
+    @Configuration
+    static class OwnShardingConfig {
+        @Bean
+        ShardingConfig ownShardingConfig() {
+            return ShardingConfig.Builder.shardingConfig()
+                    .defaultShard(io.ekbatan.core.shard.ShardIdentifier.DEFAULT)
+                    .withGroup(io.ekbatan.core.config.ShardGroupConfig.Builder.shardGroupConfig()
+                            .group(0)
+                            .name("global")
+                            .withMember(io.ekbatan.core.config.ShardMemberConfig.Builder.shardMemberConfig()
+                                    .member(0)
+                                    .primaryConfig(DataSourceConfig.Builder.dataSourceConfig()
+                                            .jdbcUrl("jdbc:postgresql://own:5432/db")
+                                            .build())
+                                    .build())
+                            .build())
+                    .eventlogSchema("own_eventlog")
+                    .build();
+        }
+    }
+
+    @Configuration
+    static class OwnDatabaseRegistry {
+        @Bean
+        DatabaseRegistry ownDatabaseRegistry() {
+            var provider = io.ekbatan.core.persistence.ConnectionProvider.hikariConnectionProvider(
+                    DataSourceConfig.Builder.dataSourceConfig()
+                            .jdbcUrl("jdbc:postgresql://own:5432/db")
+                            .build());
+            return DatabaseRegistry.Builder.databaseRegistry()
+                    .withDatabase(
+                            new io.ekbatan.core.persistence.TransactionManager(provider, provider, SQLDialect.POSTGRES))
+                    .withEventlogSchema("own_eventlog")
+                    .build();
         }
     }
 }

@@ -14,6 +14,10 @@ CREATE TABLE dummies (
     -- Converted column. Exists so a batch write carries a value whose Java type only reaches the
     -- database through a jOOQ Converter; binding from the runtime class instead discards it.
     aliases JSON,
+    -- Nullable times with fractions of a second. A batch update in which one row leaves them NULL
+    -- must still keep every other row's fractions.
+    due_at DATETIME(6),
+    alarm_time TIME(6),
     PRIMARY KEY (id),
     KEY idx_dummies_owner_id (owner_id)
 );

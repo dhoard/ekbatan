@@ -266,7 +266,8 @@
 
                  The plugins are declared in this order so their executions in the `initialize`
                  phase run sequentially (Maven runs executions of the same phase in declaration
-                 order). At `prepare-package`, fabric8 tears the container back down.
+                 order). At `process-sources`, right after code generation, fabric8 tears the container back down,
+                 so `./mvnw test` leaves no container running.
                  ════════════════════════════════════════════════════════════════════════════ -->
 
             <!-- 1. Postgres container lifecycle. -->
@@ -310,7 +311,7 @@
                     </execution>
                     <execution>
                         <id>stop-codegen-postgres</id>
-                        <phase>prepare-package</phase>
+                        <phase>process-sources</phase>
                         <goals>
                             <goal>stop</goal>
                         </goals>

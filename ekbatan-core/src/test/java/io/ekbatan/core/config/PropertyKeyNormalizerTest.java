@@ -38,6 +38,7 @@ class PropertyKeyNormalizerTest {
     void foldsMultipleHyphensPerSegment() {
         assertThat(kebabToCamel("handling-max-backoff-cap")).isEqualTo("handlingMaxBackoffCap");
         assertThat(kebabToCamel("handling-retention-window")).isEqualTo("handlingRetentionWindow");
+        assertThat(kebabToCamel("handling-handler-timeout-enabled")).isEqualTo("handlingHandlerTimeoutEnabled");
     }
 
     @Test

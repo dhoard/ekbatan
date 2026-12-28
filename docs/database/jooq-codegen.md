@@ -162,7 +162,7 @@ Repositories targeting multiple dialects need parallel imports per dialect — s
 The eventlog tables behave differently depending on dialect:
 
 - **PostgreSQL** — both `public` and `eventlog` are codegen'd into their respective subpackages. Application code rarely needs the eventlog classes directly (the framework writes them), but they're generated for completeness.
-- **MariaDB / MySQL** — `eventlog` is a separate *database*, not a schema. Only the main database (`wallet`, `testdb`, etc.) is codegen'd; the framework's outbox writes use *manually-defined field constants* internally to avoid the need for a second codegen pass.
+- **MariaDB / MySQL** — the event tables live in a separate *database*, not a schema, named after the service (`wallet_eventlog`). Only the main database (`wallet`, `testdb`, etc.) is codegen'd; the framework's outbox writes use *manually-defined field constants* internally to avoid the need for a second codegen pass.
 
 That's why the per-dialect Gradle / Maven blocks differ:
 
@@ -174,7 +174,7 @@ schemas.set(listOf("public", "eventlog"))
 schemas.set(listOf("wallet"))
 ```
 
-If you ever need to write a custom query against `eventlog` tables on MySQL/MariaDB, you'd add `eventlog` to `schemas` and reference the eventlog classes the same way as any other table. Almost no application does this; the framework's own field constants are sufficient.
+If you ever need to write a custom query against the event tables on MySQL/MariaDB, you'd add their database (`wallet_eventlog`) to `schemas` and reference the eventlog classes the same way as any other table. Almost no application does this; the framework's own field constants are sufficient.
 
 ## Framework-provided converters
 
@@ -275,14 +275,14 @@ The PG block is the cleanest of the three. See [PostgreSQL setup](postgresql.md)
 - **`UUID`** has been native since MariaDB 10.7 — jOOQ maps it directly, **no forced-type entry needed.**
 - **`JSON`** is stored internally as `LONGTEXT` with a CHECK constraint, and that is what the driver reports - codegen sees `CLOB`, **not** `JSON`. So a type regex cannot match it: `(?i:JSON)` never fires, and `(?i:JSON|LONGTEXT)` fires but then fails to compile, because the shared converters are `Converter<JSON, ..>` and the generated field is `DataType<String>`. Match each JSON column by name via `withIncludeExpression`, and add `withName("JSON")` so the generated type is rewritten and the converter can attach. This is a MariaDB-only wrinkle - MySQL reports `JSON` properly and uses `(?i:JSON)` unchanged.
 - **`DATETIME(6)`** is the canonical six-digit-precision timestamp. The regex `(?i:DATETIME|TIMESTAMP)` covers both column types if you happen to use both.
-- **`eventlog` is a separate database**, not a schema. Adds an init-script step (`mariadb_init.sql`) for the `GRANT`, and `V0000__create_eventlog_database.sql` to create the database before the eventlog tables.
+- **The event tables get a separate database**, not a schema, named after the service (`wallet_eventlog`). Adds an init-script step (`mariadb_init.sql`) for the `GRANT`, and `V0000__create_eventlog_database.sql` to create the database before the event tables.
 
 See [MariaDB setup](mariadb.md) for the full DDL and init-script.
 
 ### MySQL — same as MariaDB, plus the UUID converter
 
 - **No native `UUID` type.** Every UUID column is `CHAR(36) CHARACTER SET ascii`. `UuidStringConverter` does the bridge. **Third forced-type entry**, scoped to columns named `id` or ending in `_id` (without that scope, unrelated `CHAR(36)` columns get bound to `UUID` and break).
-- Everything else matches MariaDB — `JSON`, `DATETIME(6)`, eventlog-as-separate-database.
+- Everything else matches MariaDB — `JSON`, `DATETIME(6)`, the event tables in a database of their own.
 
 See [MySQL setup](mysql.md) for the full DDL plus the `CHARACTER SET ascii` rationale.
 

@@ -27,7 +27,8 @@ import org.junit.jupiter.api.Test;
  */
 class JsonToAvroTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    /** The transform's own reader, so these cases see the nodes production builds. */
+    private static final ObjectMapper MAPPER = OutboxToAvroTransform.PAYLOAD_READER;
 
     private final List<String> warnings = new ArrayList<>();
     private final JsonToAvro converter = new JsonToAvro(warnings::add);
@@ -120,6 +121,34 @@ class JsonToAvroTest {
                     "{\"name\":\"amount\",\"type\":{\"type\":\"bytes\",\"logicalType\":\"decimal\",\"precision\":10,\"scale\":2}}");
 
             assertThatThrownBy(() -> convert("{\"amount\":77.109}", schema))
+                    .isInstanceOf(DataException.class)
+                    .hasMessageContaining("without rounding");
+        }
+
+        /**
+         * Past a double's 17 digits. The transform read the payload with a plain mapper, so this
+         * became {@code 0.12345678901234568} before the scale check ran - and that fits scale 18, so
+         * {@code 0.123456789012345680} reached Kafka with no error.
+         */
+        @Test
+        void a_decimal_past_a_doubles_digits_encodes_exactly() {
+            var schema = record(
+                    "{\"name\":\"rate\",\"type\":{\"type\":\"bytes\",\"logicalType\":\"decimal\",\"precision\":18,\"scale\":18}}");
+
+            var bytes = (ByteBuffer)
+                    convert("{\"rate\":0.123456789012345678}", schema).get("rate");
+
+            assertThat(new BigDecimal(new java.math.BigInteger(bytes.array()), 18))
+                    .isEqualTo(new BigDecimal("0.123456789012345678"));
+        }
+
+        /** The same value against a schema one place too short now fails, as a rounding should. */
+        @Test
+        void a_decimal_past_a_doubles_digits_too_precise_for_the_scale_fails() {
+            var schema = record(
+                    "{\"name\":\"rate\",\"type\":{\"type\":\"bytes\",\"logicalType\":\"decimal\",\"precision\":17,\"scale\":17}}");
+
+            assertThatThrownBy(() -> convert("{\"rate\":0.123456789012345678}", schema))
                     .isInstanceOf(DataException.class)
                     .hasMessageContaining("without rounding");
         }

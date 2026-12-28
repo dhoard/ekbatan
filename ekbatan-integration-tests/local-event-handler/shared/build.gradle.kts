@@ -28,6 +28,8 @@ dependencies {
     testFixturesApi("org.junit.jupiter:junit-jupiter:${project.property("junitJupiterVersion")}")
     testFixturesApi("com.zaxxer:HikariCP:${project.property("hikariCpVersion")}")
     testFixturesRuntimeOnly("org.junit.platform:junit-platform-launcher:${project.property("junitPlatformLauncherVersion")}")
+    // Routes SLF4J to java.util.logging, so the tests can read the lines the handling job logs.
+    testFixturesRuntimeOnly("org.slf4j:slf4j-jdk14:${project.property("slf4jVersion")}")
 
     testFixturesApi("org.testcontainers:testcontainers:${project.property("testcontainersVersion")}")
 

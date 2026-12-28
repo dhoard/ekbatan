@@ -24,8 +24,8 @@ Concentrated in five places. Everything else is identical to the PG sibling.
 | Concern | What changes vs. PG |
 |---|---|
 | Migration types | `UUID` (native, 10.7+) for IDs; `JSON` for payloads; `DATETIME(6)` for timestamps; no partial indexes |
-| `eventlog` | a separate **database**, not a schema; created by **`V0000__create_eventlog_database.sql`** before any other migration |
-| Cross-database privilege | `src/main/resources/mariadb_init.sql` grants the `wallet` user `ALL PRIVILEGES ON *.*`; mounted to `/docker-entrypoint-initdb.d/` and runs as root on container startup |
+| `wallet_eventlog` | the event tables' own **database**, not a schema, named after the service (`ekbatan.sharding.eventlogSchema` in the config); created by **`V0000__create_eventlog_database.sql`** before any other migration |
+| Cross-database privilege | `src/main/resources/mariadb_init.sql` grants the `wallet` user `ALL PRIVILEGES ON wallet_eventlog.*`; mounted to `/docker-entrypoint-initdb.d/` and runs as root on container startup |
 | `<forcedType>` entries in `pom.xml` | `InstantConverter` for `(?i:DATETIME|TIMESTAMP)`, `JSONObjectNodeConverter` for `(?i:JSON)`; **no UUID converter** — MariaDB has a native `UUID` type |
 | Generated jOOQ package | `io.example.wallet.generated.jooq.tables.*` (single-database codegen, no `_schema` subpackage) |
 
@@ -38,9 +38,9 @@ The Gradle equivalents use [`dev.monosoul.jooq-docker`](https://github.com/monos
 | `initialize` | `io.fabric8:docker-maven-plugin` | Starts an ephemeral `mariadb:11.8` container on port 13306. |
 | `initialize` | `org.flywaydb:flyway-maven-plugin` | Runs `src/main/resources/db/migration/*.sql` against that container. Includes `flyway-mysql` (handles MariaDB too). |
 | `generate-sources` | `org.jooq:jooq-codegen-maven` | Introspects the migrated schema and writes generated Java classes to `target/generated-sources/jooq`. |
-| `prepare-package` | `io.fabric8:docker-maven-plugin` | Stops + removes the container. |
+| `process-sources` | `io.fabric8:docker-maven-plugin` | Stops + removes the container, right after code generation. |
 
-The codegen container connects as **root** so the `V0000` migration's `CREATE DATABASE eventlog` succeeds without needing the `mariadb_init.sql` GRANT script. The runtime / test containers use the `wallet` user *with* the init-script GRANT — different setup, same V0000 outcome.
+The codegen container connects as **root** so the `V0000` migration's `CREATE DATABASE wallet_eventlog` succeeds without needing the `mariadb_init.sql` GRANT script. The runtime / test containers use the `wallet` user *with* the init-script GRANT — different setup, same V0000 outcome.
 
 See [`docs/database/mariadb.md`](../../docs/database/mariadb.md) for the per-dialect column-type cheatsheet, and [`docs/maven/jooq-codegen.md`](../../docs/maven/jooq-codegen.md) for the full codegen-chain reference.
 

@@ -10,5 +10,6 @@ Deep-dive docs linked from the top-level [README](../README.md). Pick a category
 - **[Jobs](jobs/README.md)** — distributed background jobs (cluster-exclusive scheduling)
 - **[Events out](events/README.md)** — in-process event handlers, Debezium → Kafka
 - **[Runtime](runtime/README.md)** — OpenTelemetry tracing, GraalVM native-image
+- **[Upgrading](upgrading.md)** — what to change when an app moves from an older Ekbatan version
 
 For the full architecture, contribution guidelines, and conventions, see [AGENTS.md](../AGENTS.md).

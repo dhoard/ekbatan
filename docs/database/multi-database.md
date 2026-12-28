@@ -62,29 +62,31 @@ Ekbatan picks the human-readable form to keep query logs, raw JDBC dumps, and cr
 
 In PostgreSQL, `eventlog` is a **schema** inside the connected database — created via `CREATE SCHEMA IF NOT EXISTS eventlog;` in a Flyway migration. No init script needed.
 
-In MariaDB and MySQL, "schema" and "database" are synonyms; there is no second-level grouping. The `eventlog` namespace becomes a separate database. Two consequences:
+In MariaDB and MySQL, "schema" and "database" are synonyms; there is no second-level grouping. The event tables get a database of their own beside the app's, and since it belongs to the whole server, it is named after the service, here `wallet_eventlog`, with the same name in the config (`ekbatan.sharding.eventlog-schema: wallet_eventlog`). Two consequences:
 
-1. The named test database (e.g. `testdb`) is created by `MARIADB_DATABASE` / `MYSQL_DATABASE`. The `eventlog` database must be created separately, via the very first Flyway migration:
+1. The app's own database (e.g. `wallet`) is created by `MARIADB_DATABASE` / `MYSQL_DATABASE`. The event tables' database must be created separately, via the very first Flyway migration:
    ```sql
-   -- V0000__create_eventlog_schema.sql
-   CREATE DATABASE IF NOT EXISTS eventlog;
+   -- V0000__create_eventlog_database.sql
+   CREATE DATABASE IF NOT EXISTS wallet_eventlog;
    ```
-2. The named test user (e.g. `test`) only has rights on the named database by default. Use a docker-entrypoint init script mounted at `/docker-entrypoint-initdb.d/`:
+2. The app's user (e.g. `wallet`) only has rights on that database by default. Grant it the event tables' database in a docker-entrypoint init script mounted at `/docker-entrypoint-initdb.d/`:
    ```sql
    -- mariadb_init.sql / mysql_init.sql
-   GRANT ALL PRIVILEGES ON *.* TO 'test'@'%';
+   GRANT ALL PRIVILEGES ON wallet_eventlog.* TO 'wallet'@'%';
    FLUSH PRIVILEGES;
    ```
    Mount it via `withCopyFileToContainer(MountableFile.forClasspathResource("mariadb_init.sql"), "/docker-entrypoint-initdb.d/mariadb_init.sql")`. The script runs as root before the container becomes ready.
 
-   Don't put privilege grants in Flyway migrations — they require root, and Flyway connects as the test user.
+   Don't put privilege grants in Flyway migrations — they require root, and Flyway connects as the app's user.
+
+Every service on one MySQL or MariaDB server needs a name of its own for that database (`wallet_eventlog`, `orders_eventlog`, ...): two services with the same name share the event tables. Left out, the name is `eventlog`; it is set with `ekbatan.sharding.eventlog-schema` ([The schema's name](tables/events.md#the-schemas-name)). On PostgreSQL the schema is inside each app's database.
 
 ## Partial indexes (PostgreSQL only)
 
 The framework's PG migrations use partial indexes to keep "due / pending" sweep queries cheap:
 
 ```sql
-CREATE INDEX events_pending_fanout
+CREATE INDEX events_undelivered
     ON eventlog.events (event_type, event_date)
     WHERE delivered = FALSE;
 

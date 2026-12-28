@@ -156,11 +156,12 @@ public class WalletMoneyDepositedNotifier implements EventHandler<WalletMoneyDep
 }
 ```
 
-Three required methods, plus one optional rename helper:
+Three required methods, plus two optional ones:
 - **`name()`** — cluster-stable handler identifier. Stored in `event_notifications.handler_name`. **Don't rename casually** — changing it makes future notifications use a new handler identity, while queued rows under the old name only resolve if that old name is listed in `aliases()`. Already fanned-out historical events are not replayed for the new name; only source events still marked `delivered=false` can be backfilled.
 - **`aliases()`** — optional previous names for the same logical handler. Use this when you rename a handler but still need to process rows that were already written with the old `handler_name`. The handling job can resolve old rows through `aliases()`, but the fan-out job writes only the current `name()` for new rows.
 - **`eventType()`** — what payload class this handler accepts. Drives JSON deserialization.
 - **`handle(envelope)`** — your business logic. `envelope.event` is the typed payload; `envelope.actionParams` is the JSON of the source action's params (handy for routing concerns you don't want polluting the event payload).
+- **`timeout()`** — optional time limit for this handler's calls, longer or shorter than the job's. Leave it out to use the job's limit, 1 minute unless set. See [Handler time limit](/reference/events/local-event-handler/#handler-time-limit).
 
 For example, suppose the handler used to return `"wallet-money-deposited-notifier"`, and you rename the durable subscription to `"wallet-money-deposit-alert"`. Existing `event_notifications` rows may still contain the old name, so keep it as an alias:
 
@@ -233,6 +234,8 @@ Point a Debezium Postgres source connector at the database. Capture only the eve
   }
 }
 ```
+
+If the app sets [`ekbatan.sharding.eventlog-schema`](/reference/tables/events/#the-schemas-name), both include lists name that schema instead of `eventlog`.
 
 The `OutboxToAvroTransform`:
 - **Drops UPDATE rows** (i.e., the `delivered=true` flip from Path A). Only INSERTs reach Kafka.

@@ -443,7 +443,7 @@
                     </execution>
                     <execution>
                         <id>stop-codegen-postgres</id>
-                        <phase>prepare-package</phase>
+                        <phase>process-sources</phase>
                         <goals><goal>stop</goal></goals>
                     </execution>
                 </executions>

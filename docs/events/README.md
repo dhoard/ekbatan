@@ -13,6 +13,7 @@ Detailed references:
 
 - **[Listen-to-yourself: in-process event handlers](local-event-handler.md)** — `@EkbatanEventHandler`, fan-out + dispatch jobs, retry & expiry, idempotency
 - **[Streaming via Debezium → Kafka](event-streaming.md)** — JSON / Avro / Protobuf SMTs, the router, topic naming
+- **[Types across ports](types-across-ports.md)** — what arrives unchanged between Java, Python and Rust, and what changes
 
 All delivery paths are at-least-once. Consumers and handlers should be idempotent, usually by storing the outbox event id or another stable business key before applying side effects.
 

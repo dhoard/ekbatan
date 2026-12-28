@@ -40,8 +40,17 @@ public final class LocalEventHandlerConfig {
     /** Maximum backoff cap between handler retries; framework default if empty. */
     public final Optional<Duration> handlingMaxBackoffCap;
 
-    /** Retention window for completed/failed notifications before cleanup; framework default if empty. */
+    /**
+     * How long after the event's date the handling job keeps retrying a notification before marking
+     * it EXPIRED; framework default (7 days) if empty.
+     */
     public final Optional<Duration> handlingRetentionWindow;
+
+    /** Time limit for one handler call; framework default (1 minute) if empty. */
+    public final Optional<Duration> handlingHandlerTimeout;
+
+    /** Whether handler calls are time-limited at all; framework default ({@code true}) if empty. */
+    public final Optional<Boolean> handlingHandlerTimeoutEnabled;
 
     /** Toggle subtree for the in-process handling job. */
     public final HandlingConfig handling;
@@ -53,6 +62,8 @@ public final class LocalEventHandlerConfig {
         this.handlingBatchSize = builder.handlingBatchSize;
         this.handlingMaxBackoffCap = builder.handlingMaxBackoffCap;
         this.handlingRetentionWindow = builder.handlingRetentionWindow;
+        this.handlingHandlerTimeout = builder.handlingHandlerTimeout;
+        this.handlingHandlerTimeoutEnabled = builder.handlingHandlerTimeoutEnabled;
         this.handling = builder.handling;
     }
 
@@ -76,6 +87,8 @@ public final class LocalEventHandlerConfig {
         private Optional<Integer> handlingBatchSize = Optional.empty();
         private Optional<Duration> handlingMaxBackoffCap = Optional.empty();
         private Optional<Duration> handlingRetentionWindow = Optional.empty();
+        private Optional<Duration> handlingHandlerTimeout = Optional.empty();
+        private Optional<Boolean> handlingHandlerTimeoutEnabled = Optional.empty();
         private HandlingConfig handling = HandlingConfig.defaults();
 
         private Builder() {}
@@ -165,7 +178,8 @@ public final class LocalEventHandlerConfig {
         /**
          * Overrides the retention window.
          *
-         * @param handlingRetentionWindow retention window for completed/failed notifications.
+         * @param handlingRetentionWindow how long after the event's date a failing notification is
+         *     retried before it becomes EXPIRED.
          * @return this builder, for chaining.
          */
         public Builder handlingRetentionWindow(Duration handlingRetentionWindow) {
@@ -181,6 +195,42 @@ public final class LocalEventHandlerConfig {
                     "P7D",
                     ChronoUnit.SECONDS,
                     handlingRetentionWindow);
+            return this;
+        }
+
+        /**
+         * Overrides the time limit for one handler call.
+         *
+         * @param handlingHandlerTimeout how long one handler call may run before the handling job
+         *     stops waiting for it.
+         * @return this builder, for chaining.
+         */
+        public Builder handlingHandlerTimeout(Duration handlingHandlerTimeout) {
+            this.handlingHandlerTimeout = Optional.ofNullable(handlingHandlerTimeout);
+            return this;
+        }
+
+        /**
+         * Configuration's way in for {@code ekbatan.local-event-handler.handling-handler-timeout};
+         * see {@link ConfigDurations}. A setting that never took a bare number, so one is refused
+         * without an old meaning.
+         */
+        @JsonProperty
+        private Builder handlingHandlerTimeout(String handlingHandlerTimeout) {
+            this.handlingHandlerTimeout = ConfigDurations.parseNew(
+                    "ekbatan.local-event-handler.handling-handler-timeout", "PT1M", handlingHandlerTimeout);
+            return this;
+        }
+
+        /**
+         * Turns the time limit on handler calls on or off.
+         *
+         * @param handlingHandlerTimeoutEnabled {@code false} to let every handler call run however
+         *     long it takes.
+         * @return this builder, for chaining.
+         */
+        public Builder handlingHandlerTimeoutEnabled(Boolean handlingHandlerTimeoutEnabled) {
+            this.handlingHandlerTimeoutEnabled = Optional.ofNullable(handlingHandlerTimeoutEnabled);
             return this;
         }
 

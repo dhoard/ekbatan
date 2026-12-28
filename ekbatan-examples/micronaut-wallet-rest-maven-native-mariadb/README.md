@@ -16,8 +16,8 @@ Same native-machinery deltas as the PG sibling — see [`micronaut-wallet-rest-m
 | Concern | What's different vs. PG |
 |---|---|
 | Migration types | `UUID` (native, 10.7+) for IDs; `JSON` for payloads; `DATETIME(6)` for timestamps; no partial indexes |
-| `eventlog` | a separate **database**, not a schema; created by `V0000__create_eventlog_database.sql` before any other migration |
-| Cross-database privilege | `src/main/resources/mariadb_init.sql` grants the `wallet` user `ALL PRIVILEGES ON *.*`; mounted to `/docker-entrypoint-initdb.d/` and runs as root on container startup |
+| `wallet_eventlog` | the event tables' own **database**, not a schema, named after the service (`ekbatan.sharding.eventlogSchema` in the config); created by `V0000__create_eventlog_database.sql` before any other migration |
+| Cross-database privilege | `src/main/resources/mariadb_init.sql` grants the `wallet` user `ALL PRIVILEGES ON wallet_eventlog.*`; mounted to `/docker-entrypoint-initdb.d/` and runs as root on container startup |
 | `<forcedType>` entries in `pom.xml` | `InstantConverter` for `(?i:DATETIME|TIMESTAMP)`, `JSONObjectNodeConverter` for `(?i:JSON)`; **no UUID converter** |
 | Generated jOOQ package | `io.example.wallet.generated.jooq.tables.*` (single-database codegen) |
 

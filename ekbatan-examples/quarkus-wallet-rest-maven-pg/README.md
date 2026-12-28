@@ -45,7 +45,7 @@ Spring Boot lets you `<scope>runtime</scope>` the JDBC driver because the framew
 
 ## How the jOOQ codegen works on Maven
 
-Identical to the Spring Boot / Micronaut Maven siblings — three plugins (fabric8 `docker-maven-plugin`, `flyway-maven-plugin`, `jooq-codegen-maven`) chained on `initialize` / `generate-sources` / `prepare-package`. The Quarkus Maven plugin and jOOQ plugin both run in `generate-sources`; Maven runs same-phase plugins in declaration order in the POM. See [docs/maven/jooq-codegen.md](../../docs/maven/jooq-codegen.md) for the full chain reference.
+Identical to the Spring Boot / Micronaut Maven siblings — three plugins (fabric8 `docker-maven-plugin`, `flyway-maven-plugin`, `jooq-codegen-maven`) chained on `initialize` / `generate-sources` / `process-sources`. The Quarkus Maven plugin and jOOQ plugin both run in `generate-sources`; Maven runs same-phase plugins in declaration order in the POM. See [docs/maven/jooq-codegen.md](../../docs/maven/jooq-codegen.md) for the full chain reference.
 
 The PG `<forcedType>` blocks match the Gradle examples exactly — `InstantConverter` for `TIMESTAMP`, `JSONBObjectNodeConverter` for `JSONB`. Postgres's native `UUID` type needs no converter.
 

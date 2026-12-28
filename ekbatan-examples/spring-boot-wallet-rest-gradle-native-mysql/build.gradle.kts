@@ -36,7 +36,7 @@ val mysqlConnectorVersion = "26.10.0"
 // jOOQ codegen needs a running MySQL container to introspect the live schema. The plugin spins
 // one up at build time, runs Flyway against it, then walks the schema and writes Java classes
 // into build/generated-jooq/. Container config has to match application.yml's runtime expectation
-// of where the eventlog database lives — both are MySQL, identical dialect.
+// of where the event tables' database (wallet_eventlog) lives — both are MySQL, identical dialect.
 jooq {
     withContainer {
         image {
@@ -128,7 +128,7 @@ spotless {
 tasks {
     generateJooqClasses {
         // MySQL has no schemas (schema = database), so only the main 'wallet' DB is generated.
-        // The eventlog tables are accessed through the framework's own field constants — no
+        // The event tables (wallet_eventlog) are accessed through the framework's own field constants — no
         // user-facing codegen for them needed.
         schemas.set(listOf("wallet"))
         basePackageName.set("io.example.wallet.generated.jooq")

@@ -8,6 +8,7 @@ import io.ekbatan.distributedjobs.DistributedJob;
 import io.ekbatan.distributedjobs.JobRegistry;
 import io.ekbatan.distributedjobs.config.JobsConfig;
 import io.quarkus.arc.All;
+import io.quarkus.arc.DefaultBean;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.event.Observes;
@@ -49,6 +50,7 @@ public class EkbatanDistributedJobsConfiguration {
      */
     @Produces
     @Singleton
+    @DefaultBean
     @Named("ekbatanJobsConnectionProvider")
     public ConnectionProvider ekbatanJobsConnectionProvider(ShardingConfig shardingConfig) {
         var defaultMember = findDefaultMember(shardingConfig);
@@ -90,6 +92,7 @@ public class EkbatanDistributedJobsConfiguration {
      */
     @Produces
     @Singleton
+    @DefaultBean
     public JobRegistry ekbatanJobRegistry(
             @Named("ekbatanJobsConnectionProvider") ConnectionProvider jobsConnectionProvider,
             JobsConfig jobsConfig,
@@ -100,6 +103,7 @@ public class EkbatanDistributedJobsConfiguration {
         jobsConfig.pollingInterval.ifPresent(builder::pollInterval);
         jobsConfig.heartbeatInterval.ifPresent(builder::heartbeatInterval);
         jobsConfig.shutdownMaxWait.ifPresent(builder::shutdownMaxWait);
+        jobsConfig.schema.ifPresent(builder::schema);
         return builder.withJobs(jobs).build();
     }
 

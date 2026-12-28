@@ -4,9 +4,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
 import io.ekbatan.core.action.ActionExecutor;
+import io.ekbatan.core.config.DataSourceConfig;
+import io.ekbatan.core.persistence.ConnectionProvider;
 import io.ekbatan.core.shard.DatabaseRegistry;
 import io.ekbatan.distributedjobs.JobRegistry;
+import io.ekbatan.distributedjobs.config.JobsConfig;
 import io.ekbatan.spring.fixture.FixtureDistributedJob;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledInNativeImage;
 import org.springframework.beans.factory.support.BeanDefinitionRegistry;
@@ -92,6 +96,61 @@ class EkbatanDistributedJobsConfigurationTest {
                     assertThat(ctx).hasBean("ekbatanJobsConnectionProvider");
                     assertThat(ctx).hasSingleBean(FixtureDistributedJob.class);
                 });
+    }
+
+    /**
+     * {@code ekbatan.jobs.schema}, read into {@link JobsConfig}, names the registry's jobs table.
+     * The registry is built by the starter's own method but not started, so no database is needed.
+     */
+    @Test
+    void theJobsSchemaNamesTheRegistrysTable() {
+        assertThat(tableName(JobsConfig.jobsConfig().schema("orders_jobs").build()))
+                .isEqualTo("orders_jobs.scheduled_tasks");
+        assertThat(tableName(JobsConfig.defaults())).isEqualTo("scheduled_tasks");
+    }
+
+    /** The app's own {@link JobsConfig} bean is the one the registry is built with, key or not. */
+    @Test
+    void theAppsOwnJobsConfigWinsOverTheKey() {
+        new ApplicationContextRunner()
+                .withConfiguration(
+                        AutoConfigurations.of(JacksonAutoConfiguration.class, EkbatanCoreConfiguration.class))
+                .withUserConfiguration(MocksConfig.class, OwnJobsConfig.class)
+                .withPropertyValues(shardingPropertiesWithJobsConfig())
+                .withPropertyValues("ekbatan.jobs.schema=orders_jobs")
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    assertThat(ctx.getBean(JobsConfig.class)).isSameAs(OwnJobsConfig.OWN);
+                    assertThat(tableName(ctx.getBean(JobsConfig.class))).isEqualTo("own_jobs.scheduled_tasks");
+                });
+    }
+
+    private static String tableName(JobsConfig jobsConfig) {
+        var pool = ConnectionProvider.hikariConnectionProvider(DataSourceConfig.Builder.dataSourceConfig()
+                .jdbcUrl("jdbc:postgresql://nowhere:5432/db")
+                .username("none")
+                .build());
+        try {
+            var registry = new EkbatanDistributedJobsConfiguration()
+                    .ekbatanJobRegistry(pool, jobsConfig, List.of(new FixtureDistributedJob()));
+            var field = JobRegistry.class.getDeclaredField("tableName");
+            field.setAccessible(true);
+            return (String) field.get(registry);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        } finally {
+            pool.close();
+        }
+    }
+
+    @Configuration
+    static class OwnJobsConfig {
+        static final JobsConfig OWN = JobsConfig.jobsConfig().schema("own_jobs").build();
+
+        @Bean
+        JobsConfig ownJobsConfig() {
+            return OWN;
+        }
     }
 
     private static String[] shardingPropertiesWithoutJobsConfig() {

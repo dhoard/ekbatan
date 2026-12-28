@@ -114,7 +114,7 @@ Command pattern for business operations:
 - **`TransactionManager`** — Uses Java 21+ `ScopedValue<Transaction>` for thread-safe transaction context. Provides `inTransaction()` and `inTransactionChecked()`.
 - **`ConnectionProvider`** — HikariCP wrapper. Supports primary (master) and secondary (read-replica) connections.
 - **`Transaction`** — Wraps a JDBC Connection with begin/commit/rollback lifecycle.
-- **JOOQ Converters** — `InstantConverter`, `JSONObjectNodeConverter`, `JSONBObjectNodeConverter`, `UuidBinaryConverter`, `UuidStringConverter`.
+- **JOOQ Converters** — `InstantConverter`, `JSONObjectNodeConverter`, `JSONBObjectNodeConverter` (and their `ArrayNode` twins), `TextObjectNodeConverter` (a JSON object in a text column: the eventlog's JSON columns on MySQL), `UuidBinaryConverter`, `UuidStringConverter`. Every JSON converter reads through `ExactJsonMapper` (`USE_BIG_DECIMAL_FOR_FLOATS`), so a number with a fraction is a `BigDecimal`, never a double: `120.50` stays `120.50`. Don't give one a plain `new ObjectMapper()`; the awkward-event tests on all three databases fail if you do.
 
 ### Concurrency Layer (`ekbatan-core/...core/concurrent/`)
 
@@ -198,7 +198,7 @@ Ekbatan does **not** provide a framework-level idempotency key abstraction (no d
 
 ### Event Sourcing (Single-Table, JSON)
 Models accumulate `ModelEvent` instances. When persisted via `ChangePersister`, events are extracted and stored in a single denormalized table:
-- `eventlog.events` — One row per emitted event, carrying action metadata (action_id, action_name, action_params), model metadata (model_id, model_type, event_type), and a JSONB `payload`. One sentinel row per action (no event_type) captures actions that emit zero events.
+- `eventlog.events` — One row per emitted event, carrying action metadata (action_id, action_name, action_params), model metadata (model_id, model_type, event_type), and a JSON `payload` (`JSONB` on PostgreSQL, `JSON` on MariaDB; on MySQL a `LONGTEXT` with a `JSON_VALID` check, because MySQL's `JSON` type keeps a number with a fraction as a double - see `docs/database/tables/events.md`). One sentinel row per action (no event_type) captures actions that emit zero events.
 
 ### Event IDs and Sharding
 Only domain entity IDs (e.g., `wallets.id`) use `ShardedUUID` for shard routing. `eventlog.events.id` is a regular UUID, co-located with the action/model it describes — for cross-shard actions (when `allowCrossShard=true`), rows are written to each involved shard so that every shard has a self-contained picture. No cross-shard foreign keys.
@@ -350,18 +350,30 @@ In MariaDB and MySQL, "schema" and "database" are synonyms; there is no second-l
    ```
    Mount via `MariaDBContainer.withCopyFileToContainer(MountableFile.forClasspathResource("mariadb_init.sql"), "/docker-entrypoint-initdb.d/mariadb_init.sql")`. The script runs as root before the container becomes ready, so subsequent migrations run as `test` with cross-database access.
 
+#### The event tables' schema name
+
+`eventlog` is a default. `ekbatan.sharding.eventlog-schema` (`ShardingConfig.Builder.eventlogSchema`, `DatabaseRegistry.Builder.withEventlogSchema`, field `DatabaseRegistry.eventlogSchema`) names the schema - on MySQL/MariaDB the database - that holds `events` and `event_notifications`: one name per registry, 1 to 63 of `[a-z0-9_]`, not starting with a digit, checked by `io.ekbatan.core.internal.EventlogSchema`. Ekbatan creates nothing: the app writes the name in its own migrations; there are no Flyway placeholders.
+
+How it is done: the three event-table repositories (core's `EventEntityRepository`, the local event handler's `EventEntityRepository` and `EventNotificationRepository`) keep their `eventlog` constants and run every query through `EventlogSchema.context(...)`, a context derived from the one they would have used, with a jOOQ `RenderMapping` from `eventlog` to the configured name. The derived context keeps the connection, so the event insert stays in the action's transaction (proven by `BaseEventlogSchemaIntegrationTest.a_rolled_back_action_leaves_no_event_under_the_configured_name` on PG/MySQL/MariaDB). The registry's own `primary` / `secondary` contexts are never mapped: the app's own queries on an `eventlog` schema keep meaning `eventlog`. A new query on the event tables must go through the same helper.
+
+On MySQL/MariaDB `eventlog` belongs to the whole server, so every service on one server needs its own name; the jobs do not filter by `namespace`. The MySQL/MariaDB examples therefore use `wallet_eventlog` everywhere (config `eventlogSchema`, `V0000`/`V0001`, the init script's `GRANT ... ON wallet_eventlog.*`, the Maven Flyway `<schemas>`); the PostgreSQL examples keep `eventlog`. One Ekbatan app per process (one `ekbatan` section, one registry, one executor) is documented, not checked.
+
+#### The jobs table's schema name
+
+`scheduled_tasks` is used without a schema unless `ekbatan.jobs.schema` (`JobsConfig.Builder.schema`, `JobRegistry.Builder.schema`) names one; then db-scheduler gets the table name `<schema>.scheduled_tasks` (it pastes the name into its SQL unquoted). Same name rule as the event schema, checked by `io.ekbatan.distributedjobs.internal.JobsSchema`; the message starts `schema must be ...`. Services sharing one database need it: Ekbatan's two event jobs have the same names everywhere, so in one shared table only the first service runs them, and each scheduler deletes the other service's unknown tasks after db-scheduler's `deleteUnresolvedAfter` (14 days). Proven on PostgreSQL, MySQL and MariaDB by `BaseJobsSchemaIntegrationTest` (local-event-handler integration tests); the DI integration tests run their jobs in `di_jobs.scheduled_tasks` (shared migration `V0005`), and Quarkus's `OwnJobsConfigTest` shows an own `JobsConfig` replacing the key.
+
 #### Partial indexes
 
 PostgreSQL only. The framework's PG migrations use them to keep "due / pending" sweep queries cheap:
 ```sql
-CREATE INDEX events_pending_fanout
-    ON eventlog.events (event_date)
+CREATE INDEX events_undelivered
+    ON eventlog.events (event_type, event_date)
     WHERE delivered = FALSE;
 CREATE INDEX event_notifications_due
     ON eventlog.event_notifications (next_retry_at)
     WHERE state IN ('PENDING', 'FAILED');
 ```
-For the MariaDB/MySQL equivalents, **drop the `WHERE` clause** and accept a full index. The selectivity loss is small in practice (the polling query already filters on `next_retry_at <= now()` plus state, and the index covers the leading column).
+For the MariaDB/MySQL equivalents, **drop the `WHERE` clause and put its column first** in a full index: `events_pending_fanout` on `(delivered, event_type, event_date)` and `event_notifications_due` on `(state, next_retry_at)`. Leaving the column out is not a small loss: finished notifications keep an old `next_retry_at`, so with `(next_retry_at)` alone every poll walks past all of them (measured: about 1.9 s per poll at a million finished rows on MySQL 8.4, under 1 ms with `state` first). See `docs/database/tables/event-notifications.md` for the upgrade statement.
 
 #### Repository field-definition pattern (cross-dialect repos)
 

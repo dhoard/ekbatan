@@ -25,8 +25,9 @@ import java.util.regex.Pattern;
  * <h2>Why the namespace is part of the key</h2>
  *
  * <p>Selection used to be by {@code event_type} alone, which cannot express the case the
- * {@code namespace} column exists for: two services sharing one {@code eventlog.events} table.
- * Per-service uniqueness of event names is enforced on a per-persister instance, so two deployments
+ * {@code namespace} column exists for: the events of two services passing through one connector,
+ * each from its own events table. Per-service uniqueness of event names is enforced on a
+ * per-persister instance, so two deployments
  * may each define {@code OrderCreated} with different shapes - and one of them would have been
  * encoded with the other's schema, silently, whenever the two happened to be field-compatible.
  *

@@ -9,13 +9,16 @@ import tools.jackson.databind.node.ArrayNode;
 /**
  * jOOQ converter mapping Postgres {@code JSONB} to Jackson 3's {@link ArrayNode}. Use for
  * array-typed JSONB columns; for object-typed columns use {@link JSONBObjectNodeConverter}.
+ *
+ * <p>Reads a number with a fraction exactly, as a {@link java.math.BigDecimal}: {@code 120.50} stays
+ * {@code 120.50} and every digit is kept, where a plain {@code new ObjectMapper()} would read a double.
  */
 public class JSONBArrayNodeConverter implements Converter<JSONB, ArrayNode> {
 
     /** Constructs the converter; jOOQ instantiates it reflectively when wired through {@code forcedTypes}. */
     public JSONBArrayNodeConverter() {}
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = ExactJsonMapper.INSTANCE;
 
     @Override
     public ArrayNode from(JSONB databaseObject) {

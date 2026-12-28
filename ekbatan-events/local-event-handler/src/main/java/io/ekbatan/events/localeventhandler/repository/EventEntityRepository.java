@@ -1,10 +1,12 @@
 package io.ekbatan.events.localeventhandler.repository;
 
 import io.ekbatan.core.action.persister.event.single_table_json.EventEntity;
+import io.ekbatan.core.internal.EventlogSchema;
 import io.ekbatan.core.internal.Validate;
 import io.ekbatan.core.persistence.jooq.converter.InstantConverter;
 import io.ekbatan.core.persistence.jooq.converter.JSONBObjectNodeConverter;
 import io.ekbatan.core.persistence.jooq.converter.JSONObjectNodeConverter;
+import io.ekbatan.core.persistence.jooq.converter.TextObjectNodeConverter;
 import io.ekbatan.core.persistence.jooq.converter.mysql.UuidStringConverter;
 import io.ekbatan.core.shard.DatabaseRegistry;
 import io.ekbatan.core.shard.ShardIdentifier;
@@ -30,6 +32,10 @@ import tools.jackson.databind.node.ObjectNode;
  * and {@link #markDelivered}) are specific to the fan-out job and have no place in core.
  * Same field-constant convention as core's repository: dialect-specific {@code UUID} and
  * JSON column definitions resolved per shard, dialect-neutral fields shared as constants.
+ *
+ * <p>The constants name the {@code eventlog} schema. Every query runs through
+ * {@link EventlogSchema#context}, which writes the registry's {@link DatabaseRegistry#eventlogSchema}
+ * in its place when another name is set.
  */
 public final class EventEntityRepository {
 
@@ -84,10 +90,10 @@ public final class EventEntityRepository {
             SQLDataType.CHAR(36).asConvertedDataType(new UuidStringConverter()));
     private static final Field<ObjectNode> MYSQL_ACTION_PARAMS = DSL.field(
             DSL.name(SCHEMA, TABLE_NAME, "action_params"),
-            SQLDataType.JSON.asConvertedDataType(new JSONObjectNodeConverter()));
+            SQLDataType.LONGVARCHAR.asConvertedDataType(new TextObjectNodeConverter()));
     private static final Field<ObjectNode> MYSQL_PAYLOAD = DSL.field(
             DSL.name(SCHEMA, TABLE_NAME, "payload"),
-            SQLDataType.JSON.asConvertedDataType(new JSONObjectNodeConverter()));
+            SQLDataType.LONGVARCHAR.asConvertedDataType(new TextObjectNodeConverter()));
 
     private final DatabaseRegistry databaseRegistry;
 
@@ -108,15 +114,22 @@ public final class EventEntityRepository {
     // AbstractRepository exposes to application subclasses have no meaning in this class.
 
     private DSLContext db(ShardIdentifier shard) {
-        return databaseRegistry.primary.get(shard);
+        return eventlog(databaseRegistry.primary.get(shard));
     }
 
     private DSLContext readonlyDb(ShardIdentifier shard) {
-        return databaseRegistry.secondary.get(shard);
+        return eventlog(databaseRegistry.secondary.get(shard));
     }
 
     private Optional<DSLContext> txDb(ShardIdentifier shard) {
-        return databaseRegistry.transactionManager(shard).currentTransactionDbContext();
+        return databaseRegistry
+                .transactionManager(shard)
+                .currentTransactionDbContext()
+                .map(this::eventlog);
+    }
+
+    private DSLContext eventlog(DSLContext context) {
+        return EventlogSchema.context(context, databaseRegistry.eventlogSchema);
     }
 
     private DSLContext txDbElseDb(ShardIdentifier shard) {

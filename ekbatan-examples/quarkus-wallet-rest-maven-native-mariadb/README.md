@@ -22,8 +22,8 @@ Concentrated in five places. Everything else is identical to the PG sibling.
 | Concern | What changes vs. PG |
 |---|---|
 | Migration types | `UUID` (native, 10.7+) for IDs; `JSON` for payloads; `DATETIME(6)` for timestamps; no partial indexes |
-| `eventlog` | a separate **database**, not a schema; created by **`V0000__create_eventlog_database.sql`** before any other migration |
-| Cross-database privilege | `src/main/resources/mariadb_init.sql` grants the `wallet` user `ALL PRIVILEGES ON *.*`; mounted to `/docker-entrypoint-initdb.d/` and runs as root on container startup |
+| `wallet_eventlog` | the event tables' own **database**, not a schema, named after the service (`ekbatan.sharding.eventlogSchema` in the config); created by **`V0000__create_eventlog_database.sql`** before any other migration |
+| Cross-database privilege | `src/main/resources/mariadb_init.sql` grants the `wallet` user `ALL PRIVILEGES ON wallet_eventlog.*`; mounted to `/docker-entrypoint-initdb.d/` and runs as root on container startup |
 | `<forcedType>` entries in `pom.xml` | `InstantConverter` for `(?i:DATETIME|TIMESTAMP)`, `JSONObjectNodeConverter` for `(?i:JSON)`; **no UUID converter** — MariaDB has a native `UUID` type |
 | Generated jOOQ package | `io.example.wallet.generated.jooq.tables.*` (single-database codegen, no `_schema` subpackage) |
 
@@ -35,7 +35,7 @@ Identical to the PG sibling. No parent POM; `quarkus-bom` import in `<dependency
 
 Three plugins composed in the lifecycle: fabric8 `docker-maven-plugin` (start `mariadb:11.8`), `flyway-maven-plugin` (migrate, with `flyway-mysql` on the plugin classpath — handles MariaDB), `jooq-codegen-maven` (introspect with Instant + JSON forced types).
 
-The codegen container connects as **root** so the `V0000` migration's `CREATE DATABASE eventlog` succeeds without needing the `mariadb_init.sql` GRANT script. The runtime / test containers use the `wallet` user *with* the init-script GRANT.
+The codegen container connects as **root** so the `V0000` migration's `CREATE DATABASE wallet_eventlog` succeeds without needing the `mariadb_init.sql` GRANT script. The runtime / test containers use the `wallet` user *with* the init-script GRANT.
 
 See [`docs/database/mariadb.md`](../../docs/database/mariadb.md) for the per-dialect cheatsheet and [`docs/maven/jooq-codegen.md`](../../docs/maven/jooq-codegen.md) for the chain reference.
 

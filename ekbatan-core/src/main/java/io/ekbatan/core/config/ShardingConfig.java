@@ -1,6 +1,7 @@
 package io.ekbatan.core.config;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import io.ekbatan.core.internal.EventlogSchema;
 import io.ekbatan.core.internal.Validate;
 import io.ekbatan.core.shard.ShardIdentifier;
 import io.ekbatan.core.shard.UnknownShardPolicy;
@@ -37,12 +38,21 @@ public final class ShardingConfig {
      */
     public final UnknownShardPolicy unknownShardPolicy;
 
+    /**
+     * The schema that holds the event tables, {@code events} and {@code event_notifications}; on
+     * MySQL and MariaDB, the database. {@code eventlog} unless set. One name for every shard.
+     */
+    public final String eventlogSchema;
+
     private ShardingConfig(Builder builder) {
         this.defaultShard = Validate.notNull(builder.defaultShard, "defaultShard is required");
         Validate.isTrue(!builder.groups.isEmpty(), "at least one group is required");
         this.groups = List.copyOf(builder.groups);
         this.unknownShardPolicy =
                 builder.unknownShardPolicy == null ? UnknownShardPolicy.USE_DEFAULT_SHARD : builder.unknownShardPolicy;
+        this.eventlogSchema = builder.eventlogSchema == null
+                ? EventlogSchema.DEFAULT
+                : EventlogSchema.validate(builder.eventlogSchema);
     }
 
     /** Fluent builder for {@link ShardingConfig}. Obtain via {@link #shardingConfig()}. */
@@ -52,6 +62,7 @@ public final class ShardingConfig {
         private ShardIdentifier defaultShard;
         private List<ShardGroupConfig> groups = new ArrayList<>();
         private UnknownShardPolicy unknownShardPolicy = UnknownShardPolicy.USE_DEFAULT_SHARD;
+        private String eventlogSchema;
 
         private Builder() {}
 
@@ -104,6 +115,21 @@ public final class ShardingConfig {
          */
         public Builder unknownShardPolicy(UnknownShardPolicy unknownShardPolicy) {
             this.unknownShardPolicy = unknownShardPolicy;
+            return this;
+        }
+
+        /**
+         * Sets the schema that holds the event tables ({@code events} and
+         * {@code event_notifications}); on MySQL and MariaDB, the database. Optional; omitting it
+         * selects {@code eventlog}. The tables must already exist under this name: Ekbatan's
+         * queries use it, the migrations are the app's own. 1 to 63 lowercase letters, digits or
+         * underscores, not starting with a digit.
+         *
+         * @param eventlogSchema the name.
+         * @return this builder, for chaining.
+         */
+        public Builder eventlogSchema(String eventlogSchema) {
+            this.eventlogSchema = eventlogSchema;
             return this;
         }
 

@@ -9,6 +9,7 @@ import io.ekbatan.core.domain.ModelEvent;
 import io.ekbatan.core.persistence.TransactionManager;
 import io.ekbatan.core.shard.DatabaseRegistry;
 import io.ekbatan.core.shard.ShardIdentifier;
+import io.ekbatan.core.test.event.AwkwardEvent;
 import io.ekbatan.core.test.event.TestActionParams;
 import io.ekbatan.core.test.event.TestModelEvent;
 import io.ekbatan.core.test.event.TestStatusChangedEvent;
@@ -16,8 +17,11 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.jooq.SQLDialect;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 public abstract class BaseSingleTableJsonEventPersisterTest {
 
@@ -38,7 +42,7 @@ public abstract class BaseSingleTableJsonEventPersisterTest {
         return new EventEntityRepository(databaseRegistry);
     }
 
-    private List<EventEntity> persistAndFetchEvents(
+    protected List<EventEntity> persistAndFetchEvents(
             ObjectMapper objectMapper,
             String namespace,
             String actionName,
@@ -112,6 +116,150 @@ public abstract class BaseSingleTableJsonEventPersisterTest {
         assertThat(persisted.eventType).isEqualTo("TestModelEvent");
         assertThat(persisted.eventDate).isEqualTo(completionDate);
         assertThatJson(persisted.payload).node("description").isEqualTo("wallet created");
+    }
+
+    /** Action params with a fraction, as a deposit's are. */
+    public record DepositParams(String walletId, BigDecimal amount) {}
+
+    /**
+     * A JSON column text as the database keeps it, read without Ekbatan's converters (which read a
+     * number through a double on PostgreSQL and MariaDB).
+     */
+    protected String storedJsonText(String column, UUID id) {
+        final var db = databaseRegistry.primary.get(ShardIdentifier.DEFAULT);
+        final var sql = transactionManager.dialect.family() == SQLDialect.POSTGRES
+                ? "select " + column + "::text from eventlog.events where id = cast(? as uuid)"
+                : "select " + column + " from eventlog.events where id = ?";
+        return db.resultQuery(sql, id.toString()).fetchOne(0, String.class);
+    }
+
+    @Test
+    void should_keep_a_decimals_digits_in_the_stored_json() throws Exception {
+        // GIVEN - a deposit of 19.99 that leaves 120.50; MySQL's JSON type would keep both as doubles
+        var objectMapper = new ObjectMapper();
+        var event = new TestModelEvent(
+                UUID.randomUUID().toString(),
+                "deposit",
+                Instant.parse("2025-01-15T10:00:00Z"),
+                1,
+                new BigDecimal("120.50"),
+                UUID.randomUUID(),
+                true,
+                List.of());
+
+        // WHEN
+        var persisted = persistAndFetchEvents(
+                        objectMapper,
+                        "com.example.finance",
+                        "DepositAction",
+                        Instant.now(),
+                        Instant.now(),
+                        new DepositParams("w-1", new BigDecimal("19.99")),
+                        List.of(event))
+                .getFirst();
+
+        // THEN - read as the database keeps it: every database keeps the digits as written
+        var exact = JsonMapper.builder()
+                .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .build();
+        var payload = exact.readTree(storedJsonText("payload", persisted.id));
+        var params = exact.readTree(storedJsonText("action_params", persisted.id));
+        assertThat(payload.get("amount").decimalValue()).isEqualTo(new BigDecimal("120.50"));
+        assertThat(params.get("amount").decimalValue()).isEqualTo(new BigDecimal("19.99"));
+    }
+
+    /**
+     * The awkward event, as payload and as action params: numbers a double cannot hold and text with
+     * every awkward kind of character. Read back through the repository - Ekbatan's own converters -
+     * and from the database's own text, each value is exactly what was written.
+     */
+    @Test
+    void should_keep_the_awkward_events_values_exactly() throws Exception {
+        // GIVEN
+        var objectMapper = new ObjectMapper();
+        var event = new AwkwardEvent(UUID.randomUUID().toString());
+        var params = new AwkwardEvent("params");
+        var written = objectMapper.writeValueAsString(objectMapper.valueToTree(event));
+
+        // WHEN
+        var persisted = persistAndFetchEvents(
+                        objectMapper,
+                        "com.example.finance",
+                        "AwkwardAction",
+                        Instant.now(),
+                        Instant.now(),
+                        params,
+                        List.of(event))
+                .getFirst();
+
+        // THEN - through Ekbatan's converters
+        assertThat(objectMapper
+                        .treeToValue(persisted.payload, AwkwardEvent.class)
+                        .values())
+                .isEqualTo(event.values());
+        assertThat(objectMapper
+                        .treeToValue(persisted.actionParams, AwkwardEvent.class)
+                        .values())
+                .isEqualTo(params.values());
+
+        // AND - from the text the database keeps
+        var stored = storedJsonText("payload", persisted.id);
+        var exact = JsonMapper.builder()
+                .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .build();
+        assertThat(exact.treeToValue(exact.readTree(stored), AwkwardEvent.class).values())
+                .isEqualTo(event.values());
+        assertStoredAwkwardText(transactionManager.dialect.family(), written, stored);
+    }
+
+    /**
+     * What each database does to the text, as opposed to the values: MySQL keeps it byte for byte;
+     * MariaDB adds a space after each colon and comma; PostgreSQL's jsonb sorts the keys, adds spaces
+     * and writes {@code 1E-7} as {@code 0.0000001} - the same value, so the trees still match.
+     */
+    private static void assertStoredAwkwardText(SQLDialect family, String written, String stored) {
+        var exact = JsonMapper.builder()
+                .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .build();
+        assertThat(exact.readTree(stored)).isEqualTo(exact.readTree(written));
+        switch (family) {
+            case MYSQL -> assertThat(stored).isEqualTo(written);
+            case MARIADB -> {
+                assertThat(stored).isNotEqualTo(written);
+                assertThat(withoutSpacesOutsideStrings(stored)).isEqualTo(written);
+            }
+            case POSTGRES ->
+                assertThat(stored)
+                        .startsWith("{\"text\": ")
+                        .contains("\"tiny\": 0.0000001,")
+                        .contains("\"trailingZero\": 120.50,");
+            default -> throw new IllegalStateException("no expectation for " + family);
+        }
+    }
+
+    /** JSON text with the whitespace between tokens removed; text inside strings is left alone. */
+    private static String withoutSpacesOutsideStrings(String json) {
+        var out = new StringBuilder(json.length());
+        var inString = false;
+        var escaped = false;
+        for (var c : json.toCharArray()) {
+            if (inString) {
+                out.append(c);
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    inString = false;
+                }
+            } else if (c == '"') {
+                inString = true;
+                out.append(c);
+            } else if (!Character.isWhitespace(c)) {
+                out.append(c);
+            }
+        }
+        return out.toString();
     }
 
     @Test

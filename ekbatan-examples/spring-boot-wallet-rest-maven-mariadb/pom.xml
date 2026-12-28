@@ -41,7 +41,7 @@
 
         <!-- Single source of truth for the codegen-time database. Used by docker-maven-plugin (to start the
              container), flyway-maven-plugin (to migrate), and jooq-codegen-maven (to introspect).
-             We connect as root so the V0000 migration's `CREATE DATABASE eventlog` succeeds - the runtime
+             We connect as root so the V0000 migration's `CREATE DATABASE wallet_eventlog` succeeds - the runtime
              / test containers use a less-privileged `wallet` user with a mariadb_init.sql GRANT, but the
              codegen container is throwaway and root is simpler. -->
         <codegen.db.name>wallet</codegen.db.name>
@@ -234,7 +234,7 @@
 
             <!-- ════════════════════════════════════════════════════════════════════════════
                  jOOQ codegen chain (MariaDB flavour). Three plugins, same `initialize` →
-                 `generate-sources` → `prepare-package` lifecycle as the PG sibling, with the
+                 `generate-sources` → `process-sources` lifecycle as the PG sibling, with the
                  dialect deltas concentrated in:
                    - the docker image (mariadb:11.8) + env vars
                    - the Flyway plugin's flyway-mysql dependency (handles MariaDB too)
@@ -259,7 +259,7 @@
                                 <env>
                                     <!-- MARIADB_ROOT_PASSWORD + MARIADB_DATABASE: the container starts
                                          with the named DB and root has cross-database GRANTs (needed
-                                         for V0000's CREATE DATABASE eventlog). The runtime / test
+                                         for V0000's CREATE DATABASE wallet_eventlog). The runtime / test
                                          containers use MARIADB_USER + mariadb_init.sql for the same
                                          effect; codegen connects as root directly. -->
                                     <MARIADB_ROOT_PASSWORD>${codegen.db.password}</MARIADB_ROOT_PASSWORD>
@@ -287,7 +287,7 @@
                     </execution>
                     <execution>
                         <id>stop-codegen-mariadb</id>
-                        <phase>prepare-package</phase>
+                        <phase>process-sources</phase>
                         <goals>
                             <goal>stop</goal>
                         </goals>
@@ -305,11 +305,11 @@
                     <password>${codegen.db.password}</password>
                     <schemas>
                         <!-- On MariaDB / MySQL, "schema" and "database" are synonyms - so the two
-                             namespaces here are the main DB (`wallet`) and the framework's `eventlog`.
+                             namespaces here are the main DB (`wallet`) and the event tables' own (`wallet_eventlog`).
                              Flyway treats each name as its own database. The V0000 migration creates
-                             `eventlog` from the main connection's privileges. -->
+                             `wallet_eventlog` from the main connection's privileges. -->
                         <schema>wallet</schema>
-                        <schema>eventlog</schema>
+                        <schema>wallet_eventlog</schema>
                     </schemas>
                     <locations>
                         <location>filesystem:src/main/resources/db/migration</location>
@@ -366,7 +366,7 @@
                                     <includes>.*</includes>
                                     <excludes>flyway_schema_history|scheduled_tasks</excludes>
                                     <!-- Single-database codegen: only the `wallet` namespace is
-                                         generated. The `eventlog` tables are accessed via the
+                                         generated. The event tables (`wallet_eventlog`) are accessed via the
                                          framework's own field constants, not application-level codegen.
                                          outputSchemaToDefault makes table refs unqualified in generated
                                          SQL and lands classes at `<base>.tables.*` (no schema subpackage). -->

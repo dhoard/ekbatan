@@ -13,7 +13,11 @@ CREATE TABLE dummies (
     reward_points INTEGER,
     -- Converted column. Exists so a batch write carries a value whose Java type only reaches the
     -- database through a jOOQ Converter; binding from the runtime class instead discards it.
-    aliases JSONB
+    aliases JSONB,
+    -- Nullable times with fractions of a second. A batch update in which one row leaves them NULL
+    -- must still keep every other row's fractions.
+    due_at TIMESTAMP,
+    alarm_time TIME
 );
 
 CREATE INDEX idx_dummies_owner_id ON dummies(owner_id);

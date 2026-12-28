@@ -27,6 +27,8 @@ import org.apache.kafka.connect.source.SourceRecord;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 /**
  * Round-trips the SMT against the <em>real</em> published {@code ActionEvent} descriptor and then
@@ -44,6 +46,19 @@ class OutboxToProtobufTransformTest {
     private static final long WHEN_MICROS = WHEN.getEpochSecond() * 1_000_000L + WHEN.getNano() / 1_000L;
     private static final UUID EVENT_ID = UUID.fromString("0198f4a2-1c3d-7e4f-8a9b-0c1d2e3f4a5b");
     private static final UUID ACTION_ID = UUID.fromString("0198f4a2-1c3d-7e4f-8a9b-0c1d2e3f4a5c");
+
+    /** Text that must pass every step unchanged: Persian, an emoji, a quote, a backslash, a newline, U+0001. */
+    static final String AWKWARD_TEXT =
+            "Persian: \u0633\u0644\u0627\u0645, emoji: \uD83D\uDE42, quotes: \"q\", backslash: \\, newline: \n, control: \u0001";
+
+    /** The awkward event as Ekbatan's Jackson writes it, snake_case to match the descriptor. */
+    static final String AWKWARD_JSON = "{\"model_id\":\"w-1\",\"model_name\":\"Widget\",\"trailing_zero\":120.50,"
+            + "\"eighteen_decimals\":0.123456789012345678,"
+            + "\"fifty_decimals\":3.14159265358979323846264338327950288419716939937510,"
+            + "\"sixty_digits\":123456789012345678901234567890.123456789012345678901234567890,"
+            + "\"tiny\":1E-7,\"negative\":-0.01,\"huge_whole\":1180591620717411303424,"
+            + "\"largest_long\":9223372036854775807,\"a_double\":0.1,"
+            + "\"text\":\"Persian: \u0633\u0644\u0627\u0645, emoji: \uD83D\uDE42, quotes: \\\"q\\\", backslash: \\\\, newline: \\n, control: \\u0001\"}";
 
     /** The published envelope's package; stand-in descriptors must declare it to be found. */
     private static final String ACTION_EVENT_PACKAGE = "io.ekbatan.events.streaming.actionevent.protobuf";
@@ -104,6 +119,70 @@ class OutboxToProtobufTransformTest {
         assertThat(stringField(message, "id")).isEqualTo(EVENT_ID.toString());
         assertThat(timestampMicros(message, "started_date")).isEqualTo(WHEN_MICROS);
         assertThat(boolField(message, "delivered")).isFalse();
+    }
+
+    /**
+     * The awkward event. Protobuf has no decimal type, so a decimal goes into a {@code string} field,
+     * and protobuf's JSON parser keeps a number's own text there: every digit, the trailing zero,
+     * and Jackson's {@code 1E-7}. A {@code double} field would hold a double, as the app chose.
+     */
+    @Test
+    void the_awkward_event_reaches_protobuf_with_every_digit() throws Exception {
+        var awkward = message(
+                "AwkwardEvent",
+                stringField("model_id", 1),
+                stringField("model_name", 2),
+                stringField("trailing_zero", 3),
+                stringField("eighteen_decimals", 4),
+                stringField("fifty_decimals", 5),
+                stringField("sixty_digits", 6),
+                stringField("tiny", 7),
+                stringField("negative", 8),
+                stringField("huge_whole", 9),
+                int64Field("largest_long", 10),
+                FieldDescriptorProto.newBuilder()
+                        .setName("a_double")
+                        .setNumber(11)
+                        .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                        .setType(FieldDescriptorProto.Type.TYPE_DOUBLE)
+                        .build(),
+                stringField("text", 12));
+        var descriptor =
+                writeDescriptorSet(tempDir.resolve("Awkward.desc"), file("awkward.proto", "wallet.proto", awkward));
+        var transform = configuredTransform(Map.of(
+                OutboxToProtobufTransform.PAYLOAD_DESCRIPTORS_CONFIG, "wallet.proto.AwkwardEvent:" + descriptor));
+        var row = replaceColumn(
+                replaceColumn(postgresRow(), "event_type", Schema.OPTIONAL_STRING_SCHEMA, "AwkwardEvent"),
+                "payload",
+                Schema.OPTIONAL_STRING_SCHEMA,
+                AWKWARD_JSON);
+
+        var envelope = decode(transform.apply(record(row)));
+        var payloadType = OutboxToProtobufTransform.buildFileDescriptors(
+                        FileDescriptorSet.parseFrom(Files.readAllBytes(descriptor)))
+                .getLast()
+                .findMessageTypeByName("AwkwardEvent");
+        var payload = DynamicMessage.parseFrom(payloadType, bytesField(envelope, "payload"));
+
+        assertThat(payloadString(payload, "trailing_zero")).isEqualTo("120.50");
+        assertThat(payloadString(payload, "eighteen_decimals")).isEqualTo("0.123456789012345678");
+        assertThat(payloadString(payload, "fifty_decimals"))
+                .isEqualTo("3.14159265358979323846264338327950288419716939937510");
+        assertThat(payloadString(payload, "sixty_digits"))
+                .isEqualTo("123456789012345678901234567890.123456789012345678901234567890");
+        assertThat(payloadString(payload, "tiny")).isEqualTo("1E-7");
+        assertThat(payloadString(payload, "negative")).isEqualTo("-0.01");
+        assertThat(payloadString(payload, "huge_whole")).isEqualTo("1180591620717411303424");
+        assertThat(payload.getField(payloadType.findFieldByName("largest_long")))
+                .isEqualTo(Long.MAX_VALUE);
+        assertThat(payload.getField(payloadType.findFieldByName("a_double"))).isEqualTo(0.1);
+        assertThat(payloadString(payload, "text")).isEqualTo(AWKWARD_TEXT);
+        // The action params travel as the row's own text, untouched.
+        assertThat(stringField(envelope, "action_params")).isEqualTo("{\"amount\":\"5.00\"}");
+    }
+
+    private static String payloadString(DynamicMessage payload, String name) {
+        return (String) payload.getField(payload.getDescriptorForType().findFieldByName(name));
     }
 
     /**
@@ -298,6 +377,81 @@ class OutboxToProtobufTransformTest {
         assertThatThrownBy(() -> transform.apply(record(postgresRow())))
                 .isInstanceOf(DataException.class)
                 .hasMessageContaining(PAYLOAD_DESCRIPTOR_KEY);
+    }
+
+    /**
+     * A payload value the descriptor's field can't take is reported with the event and the field,
+     * as the Avro transform does, so the operator knows what to fix. Protobuf's own error often
+     * names neither: for a {@code google.protobuf.Duration} given a JSON array it was only
+     * {@code "InvalidProtocolBufferException: null"}. The value itself is not repeated.
+     */
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(
+            delimiter = '|',
+            value = {
+                "{\"lapse\":[1,500000000]}|lapse|google.protobuf.Duration|a JSON array",
+                "{\"count\":\"secret-abc\"}|count|int64|a JSON string",
+                "{\"pickup\":{\"minutes\":\"abc\"}}|pickup.minutes|int64|a JSON string",
+                "{\"stops\":[{\"minutes\":1},{\"minutes\":{}}]}|stops[1].minutes|int64|a JSON object",
+            })
+    void a_value_a_field_cannot_take_is_reported_with_the_event_and_the_field(
+            String payload, String field, String fieldType, String given) throws Exception {
+        var pickup = message("Pickup", int64Field("minutes", 1));
+        var booked = DescriptorProto.newBuilder()
+                .setName("BookedEvent")
+                .addField(stringField("model_id", 1))
+                .addField(FieldDescriptorProto.newBuilder()
+                        .setName("lapse")
+                        .setNumber(2)
+                        .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                        .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                        .setTypeName(".google.protobuf.Duration"))
+                .addField(int64Field("count", 3))
+                .addField(FieldDescriptorProto.newBuilder()
+                        .setName("pickup")
+                        .setNumber(4)
+                        .setLabel(FieldDescriptorProto.Label.LABEL_OPTIONAL)
+                        .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                        .setTypeName(".wallet.proto.Pickup"))
+                .addField(FieldDescriptorProto.newBuilder()
+                        .setName("stops")
+                        .setNumber(5)
+                        .setLabel(FieldDescriptorProto.Label.LABEL_REPEATED)
+                        .setType(FieldDescriptorProto.Type.TYPE_MESSAGE)
+                        .setTypeName(".wallet.proto.Pickup"))
+                .build();
+        var bookedFile = FileDescriptorProto.newBuilder()
+                .setName("booked.proto")
+                .setPackage("wallet.proto")
+                .setSyntax("proto3")
+                .addDependency("google/protobuf/duration.proto")
+                .addMessageType(pickup)
+                .addMessageType(booked)
+                .build();
+        var descriptor = tempDir.resolve("Booked.desc");
+        try (var out = Files.newOutputStream(descriptor)) {
+            FileDescriptorSet.newBuilder()
+                    .addFile(com.google.protobuf.DurationProto.getDescriptor().toProto())
+                    .addFile(bookedFile)
+                    .build()
+                    .writeTo(out);
+        }
+        var transform = configuredTransform(
+                Map.of(OutboxToProtobufTransform.PAYLOAD_DESCRIPTORS_CONFIG, "wallet.proto.BookedEvent:" + descriptor));
+        var row = replaceColumn(
+                replaceColumn(postgresRow(), "event_type", Schema.OPTIONAL_STRING_SCHEMA, "BookedEvent"),
+                "payload",
+                Schema.OPTIONAL_STRING_SCHEMA,
+                payload);
+
+        assertThatThrownBy(() -> transform.apply(record(row)))
+                .isInstanceOf(DataException.class)
+                .satisfies(e -> System.out.println("PROBE protobuf.error: " + e.getMessage()))
+                .hasMessageContaining("wallet.proto.BookedEvent")
+                .hasMessageContaining("field '" + field + "' (" + fieldType + ")")
+                .hasMessageContaining(given)
+                .message()
+                .doesNotContain("secret-abc");
     }
 
     /**

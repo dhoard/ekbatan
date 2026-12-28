@@ -99,8 +99,12 @@ public final class EventFanoutJob extends DistributedJob {
                 }
             }
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            // graceful return - db-scheduler is interrupting us during shutdown
+            // db-scheduler's stop interrupts the job when it runs out of patience, and returning
+            // is how the job obeys. The flag is deliberately not put back: db-scheduler records
+            // the run's end on this same thread right after we return, and a leftover flag makes
+            // the virtual thread's socket close under that write. db-scheduler then logs the end
+            // as not recorded, and the job's scheduled_tasks row can stay picked until it is
+            // declared dead.
         }
         // RuntimeException propagates: db-scheduler re-invokes execute() after FixedDelay
         // (which equals our pollDelay), giving the next attempt the same throttling as a

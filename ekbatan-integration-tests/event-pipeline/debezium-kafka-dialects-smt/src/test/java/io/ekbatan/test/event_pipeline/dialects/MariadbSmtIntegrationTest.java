@@ -67,6 +67,7 @@ class MariadbSmtIntegrationTest {
 
     private static DebeziumContainer debezium;
     private static ActionEvent event;
+    private static ActionEvent awkward;
 
     @BeforeAll
     static void setUp() throws Exception {
@@ -95,12 +96,20 @@ class MariadbSmtIntegrationTest {
         var registry =
                 DialectPipeline.registry(DB.getJdbcUrl(), DB.getUsername(), DB.getPassword(), SQLDialect.MARIADB);
         DialectPipeline.writeEvent(registry, "porch-lamp", false);
+        DialectPipeline.writeAwkwardEvent(registry);
 
-        var events = DialectPipeline.drain(KAFKA.getBootstrapServers(), "mariadb-e2e", 1, Duration.ofSeconds(90));
+        var events = DialectPipeline.drain(KAFKA.getBootstrapServers(), "mariadb-e2e", 2, Duration.ofSeconds(90));
         assertThat(events)
                 .as("no ActionEvent reached Kafka from MariaDB - check the connector task status")
                 .isNotEmpty();
-        event = events.getFirst();
+        event = events.stream()
+                .filter(e -> EVENT_TYPE.equals(e.getEventType()))
+                .findFirst()
+                .orElseThrow();
+        awkward = events.stream()
+                .filter(e -> DialectPipeline.AWKWARD_EVENT_TYPE.equals(e.getEventType()))
+                .findFirst()
+                .orElseThrow();
     }
 
     @AfterAll
@@ -162,6 +171,15 @@ class MariadbSmtIntegrationTest {
         assertThat(event.getActionParams()).contains("porch-lamp");
     }
 
+    /**
+     * The awkward event - numbers a double cannot hold, text with every awkward kind of character -
+     * reaches Kafka from MariaDB with every digit and character as written.
+     */
+    @Test
+    void the_awkward_event_arrives_as_written() throws Exception {
+        DialectPipeline.assertAwkwardEvent(awkward);
+    }
+
     private static ConnectorConfiguration connectorConfig() {
         return ConnectorConfiguration.create()
                 .with("connector.class", "io.debezium.connector.mariadb.MariaDbConnector")
@@ -185,7 +203,7 @@ class MariadbSmtIntegrationTest {
                         "io.ekbatan.events.streaming.debeziumsmt.protobuf.OutboxToProtobufTransform")
                 .with(
                         "transforms.encodeProto.payload.descriptors",
-                        NAMESPACE + ".proto." + EVENT_TYPE + ":" + CONTAINER_DESCRIPTORS_DIR + "/payload.desc")
+                        DialectPipeline.payloadDescriptorMapping(CONTAINER_DESCRIPTORS_DIR + "/payload.desc"))
                 .with(
                         "transforms.encodeProto.action.event.descriptor",
                         CONTAINER_DESCRIPTORS_DIR + "/ActionEvent.desc");

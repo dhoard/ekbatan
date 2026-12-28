@@ -3,6 +3,7 @@ package io.ekbatan.distributedjobs.config;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.ekbatan.core.internal.ConfigDurations;
 import io.ekbatan.core.internal.Validate;
+import io.ekbatan.distributedjobs.internal.JobsSchema;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
 import java.util.Optional;
@@ -28,6 +29,8 @@ import tools.jackson.databind.annotation.JsonPOJOBuilder;
  *       {@code JobRegistry.Builder#heartbeatInterval} for why.</li>
  *   <li>{@code shutdownMaxWait} -- db-scheduler's 30 minutes, applied to each of its two shutdown
  *       phases, so up to an hour in total.</li>
+ *   <li>{@code schema} -- none: the jobs table, {@code scheduled_tasks}, is used without a schema,
+ *       so it is wherever the jobs connection's default schema points.</li>
  * </ul>
  *
  * <p>This list used to read simply "falls through to db-scheduler's framework default", which was
@@ -51,10 +54,18 @@ public final class JobsConfig {
     /** Max time to wait for in-flight jobs to drain at shutdown; framework default if empty. */
     public final Optional<Duration> shutdownMaxWait;
 
+    /**
+     * The schema that holds the jobs table, {@code scheduled_tasks}; on MySQL and MariaDB, the
+     * database. Empty means none: the table is wherever the jobs connection's default schema
+     * points.
+     */
+    public final Optional<String> schema;
+
     private JobsConfig(Builder builder) {
         this.pollingInterval = requirePositive(builder.pollingInterval, "ekbatan.jobs.polling-interval");
         this.heartbeatInterval = requirePositive(builder.heartbeatInterval, "ekbatan.jobs.heartbeat-interval");
         this.shutdownMaxWait = requireNonNegative(builder.shutdownMaxWait, "ekbatan.jobs.shutdown-max-wait");
+        this.schema = builder.schema.map(JobsSchema::validate);
     }
 
     /**
@@ -103,6 +114,7 @@ public final class JobsConfig {
         private Optional<Duration> pollingInterval = Optional.empty();
         private Optional<Duration> heartbeatInterval = Optional.empty();
         private Optional<Duration> shutdownMaxWait = Optional.empty();
+        private Optional<String> schema = Optional.empty();
 
         private Builder() {}
 
@@ -160,6 +172,21 @@ public final class JobsConfig {
         private Builder shutdownMaxWait(String shutdownMaxWait) {
             this.shutdownMaxWait = ConfigDurations.parse(
                     "ekbatan.jobs.shutdown-max-wait", "PT30M", ChronoUnit.SECONDS, shutdownMaxWait);
+            return this;
+        }
+
+        /**
+         * Sets the schema that holds the jobs table, {@code scheduled_tasks}; on MySQL and MariaDB,
+         * the database. Optional; omitting it uses the table without a schema, wherever the jobs
+         * connection's default schema points. The table must already exist there: the migrations
+         * are the app's own. 1 to 63 lowercase letters, digits or underscores, not starting with a
+         * digit. Configuration's key is {@code ekbatan.jobs.schema}.
+         *
+         * @param schema the name, or {@code null} for none.
+         * @return this builder, for chaining.
+         */
+        public Builder schema(String schema) {
+            this.schema = Optional.ofNullable(schema);
             return this;
         }
 

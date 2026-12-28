@@ -18,8 +18,15 @@ ekbatan:
   local-event-handler:
     fanout-poll-delay: PT0.2S
     handling-poll-delay: PT0.2S
+    # A one-second time limit on each handler call, then the limit turned off: no call is cut off.
+    # WidgetCreatedSlowHandler takes two seconds for one widget; the test sees it run to its end.
+    handling-handler-timeout: PT1S
+    handling-handler-timeout-enabled: false
     handling:
       enabled: true
   jobs:
     polling-interval: PT1S
     shutdown-max-wait: PT5S
+    # The jobs table under a schema of the app's own (migration V0005): db-scheduler uses
+    # di_jobs.scheduled_tasks.
+    schema: di_jobs

@@ -99,9 +99,14 @@ Drop a `compose.yaml` in the project root. `docker compose up -d wallet-db` and 
       MARIADB_DATABASE: wallet
       MARIADB_ROOT_PASSWORD: root
     volumes:
-      # Runs as root on first init — grants the wallet user cross-database access so
-      # V0000 below can CREATE DATABASE eventlog.
+      # Runs as root on first init: grants the wallet user the event tables'
+      # database, wallet_eventlog, which V0000 below creates.
       - "./src/main/resources/mariadb_init.sql:/docker-entrypoint-initdb.d/mariadb_init.sql:ro"`} />
+
+The init script runs as root the first time the container starts. It gives the `wallet` user the database that will hold Ekbatan's event tables, named after the service (step 5 creates it):
+
+<CodeBlock filename="src/main/resources/mariadb_init.sql" language="sql" shadow="yellow" code={`GRANT ALL PRIVILEGES ON wallet_eventlog.* TO 'wallet'@'%';
+FLUSH PRIVILEGES;`} />
 
 </div>
 <div data-db="mysql">
@@ -116,7 +121,14 @@ Drop a `compose.yaml` in the project root. `docker compose up -d wallet-db` and 
       MYSQL_DATABASE: wallet
       MYSQL_ROOT_PASSWORD: root
     volumes:
+      # Runs as root on first init: grants the wallet user the event tables'
+      # database, wallet_eventlog, which V0000 below creates.
       - "./src/main/resources/mysql_init.sql:/docker-entrypoint-initdb.d/mysql_init.sql:ro"`} />
+
+The init script runs as root the first time the container starts. It gives the `wallet` user the database that will hold Ekbatan's event tables, named after the service (step 5 creates it):
+
+<CodeBlock filename="src/main/resources/mysql_init.sql" language="sql" shadow="orange" code={`GRANT ALL PRIVILEGES ON wallet_eventlog.* TO 'wallet'@'%';
+FLUSH PRIVILEGES;`} />
 
 </div>
 ## 3. Add dependencies
@@ -1143,7 +1155,7 @@ The repository references `WALLETS`, `Wallets`, and `WalletsRecord` — jOOQ-gen
 
 At startup, the small migrator class later in this guide calls Flyway for every `V*.sql` in `src/main/resources/db/migration/` — in numeric order — and the jOOQ codegen plugin (step 6) replays the same migrations against a throwaway container to discover the schema. **Ekbatan does NOT bundle V0001/V0002 inside its jars** — you write them, or copy verbatim from any `ekbatan-examples/*-{pg,mariadb,mysql}/src/main/resources/db/migration/`.
 
-Where the framework's outbox tables live differs by dialect. **PostgreSQL** has true schemas inside a database, so V0001 just does `CREATE SCHEMA eventlog` at the top — no separate database-creation migration is needed. **MariaDB and MySQL** treat "schema" and "database" as synonyms, so the `eventlog` namespace must be its own database, created by `V0000__create_eventlog_database.sql` *before* V0001 writes into it.
+The framework's two outbox tables go in a schema called `eventlog` unless you choose another name. **PostgreSQL** has true schemas inside each database, so the default is fine: V0001 just does `CREATE SCHEMA eventlog` at the top, and no separate database-creation migration is needed. **MariaDB and MySQL** treat "schema" and "database" as synonyms, so the tables get a database of their own, created by `V0000__create_eventlog_database.sql` *before* V0001 writes into it. That database belongs to the whole server, so name it after your service, here `wallet_eventlog`: write that name in these migration files, and set the same name as `eventlog-schema` in the config (step 8). See [The schema's name](/reference/tables/events/#the-schemas-name).
 
 Files Flyway will run on first boot:
 
@@ -1161,8 +1173,8 @@ Files Flyway will run on first boot:
 
 | File | What it is |
 |---|---|
-| `V0000__create_eventlog_database.sql` | makes the `eventlog` database exist before V0001 writes into it |
-| `V0001__eventlog.sql` | the framework's outbox tables — `eventlog.events`, `eventlog.event_notifications` |
+| `V0000__create_eventlog_database.sql` | makes the `wallet_eventlog` database exist before V0001 writes into it |
+| `V0001__eventlog.sql` | the framework's outbox tables — `wallet_eventlog.events`, `wallet_eventlog.event_notifications` |
 | `V0002__scheduled_tasks.sql` | db-scheduler's required table; the local-event-handler module depends on it |
 | `V0003__wallets.sql` | your domain tables |
 
@@ -1172,8 +1184,8 @@ Files Flyway will run on first boot:
 
 | File | What it is |
 |---|---|
-| `V0000__create_eventlog_database.sql` | makes the `eventlog` database exist before V0001 writes into it |
-| `V0001__eventlog.sql` | the framework's outbox tables — `eventlog.events`, `eventlog.event_notifications` |
+| `V0000__create_eventlog_database.sql` | makes the `wallet_eventlog` database exist before V0001 writes into it |
+| `V0001__eventlog.sql` | the framework's outbox tables — `wallet_eventlog.events`, `wallet_eventlog.event_notifications` |
 | `V0002__scheduled_tasks.sql` | db-scheduler's required table; the local-event-handler module depends on it |
 | `V0003__wallets.sql` | your domain tables |
 
@@ -1190,26 +1202,26 @@ Skip this — Postgres uses a schema (created inside V0001) instead of a separat
 <div data-db="mariadb">
 
 <CodeBlock filename="src/main/resources/db/migration/V0000__create_eventlog_database.sql" language="sql" shadow="yellow" code={`-- MariaDB / MySQL: "schema" and "database" are synonyms here. Ekbatan's
--- eventlog tables live in their own database; create it explicitly. This works
--- only because the connecting user has cross-database GRANTs from the
--- mariadb_init.sql / mysql_init.sql in step 2.
-CREATE DATABASE IF NOT EXISTS eventlog;`} />
+-- event tables live in a database of their own, named after this service
+-- (the config's eventlog-schema names the same one). This works only because
+-- mariadb_init.sql in step 2 grants the connecting user this database.
+CREATE DATABASE IF NOT EXISTS wallet_eventlog;`} />
 
 </div>
 
 <div data-db="mysql">
 
 <CodeBlock filename="src/main/resources/db/migration/V0000__create_eventlog_database.sql" language="sql" shadow="orange" code={`-- MariaDB / MySQL: "schema" and "database" are synonyms here. Ekbatan's
--- eventlog tables live in their own database; create it explicitly. This works
--- only because the connecting user has cross-database GRANTs from the
--- mariadb_init.sql / mysql_init.sql in step 2.
-CREATE DATABASE IF NOT EXISTS eventlog;`} />
+-- event tables live in a database of their own, named after this service
+-- (the config's eventlog-schema names the same one). This works only because
+-- mysql_init.sql in step 2 grants the connecting user this database.
+CREATE DATABASE IF NOT EXISTS wallet_eventlog;`} />
 
 </div>
 
 ### 5b. `V0001__eventlog.sql` — Ekbatan's outbox tables
 
-The framework reads/writes two tables: `eventlog.events` (the outbox itself) and `eventlog.event_notifications` (per-handler delivery rows used by the local-event-handler module).
+The framework reads/writes two tables: `events` (the outbox itself) and `event_notifications` (per-handler delivery rows used by the local-event-handler module), in `eventlog` on PostgreSQL and in `wallet_eventlog` on MariaDB and MySQL.
 
 <div data-db="pg">
 
@@ -1267,7 +1279,7 @@ CREATE INDEX event_notifications_due
 </div>
 <div data-db="mariadb">
 
-<CodeBlock filename="src/main/resources/db/migration/V0001__eventlog.sql" language="sql" shadow="orange" code={`CREATE TABLE eventlog.events (
+<CodeBlock filename="src/main/resources/db/migration/V0001__eventlog.sql" language="sql" shadow="orange" code={`CREATE TABLE wallet_eventlog.events (
     id              UUID         PRIMARY KEY,
     namespace       VARCHAR(255) NOT NULL,
     action_id       UUID         NOT NULL,
@@ -1283,12 +1295,12 @@ CREATE INDEX event_notifications_due
     delivered       BOOLEAN      NOT NULL
 );
 
-CREATE INDEX idx_events_action_id ON eventlog.events(action_id);
+CREATE INDEX idx_events_action_id ON wallet_eventlog.events(action_id);
 -- MariaDB doesn't support partial indexes; the polling query filters
 -- delivered = FALSE at the predicate level instead.
-CREATE INDEX events_pending_fanout ON eventlog.events (delivered, event_type, event_date);
+CREATE INDEX events_pending_fanout ON wallet_eventlog.events (delivered, event_type, event_date);
 
-CREATE TABLE eventlog.event_notifications (
+CREATE TABLE wallet_eventlog.event_notifications (
     id              UUID         PRIMARY KEY,
     event_id        UUID         NOT NULL,
     handler_name    VARCHAR(255) NOT NULL,
@@ -1311,47 +1323,47 @@ CREATE TABLE eventlog.event_notifications (
     UNIQUE (event_id, handler_name)
 );
 
-CREATE INDEX event_notifications_due ON eventlog.event_notifications (next_retry_at);`} />
+CREATE INDEX event_notifications_due ON wallet_eventlog.event_notifications (state, next_retry_at);`} />
 
 </div>
 <div data-db="mysql">
 
-<CodeBlock filename="src/main/resources/db/migration/V0001__eventlog.sql" language="sql" shadow="orange" code={`CREATE TABLE eventlog.events (
+<CodeBlock filename="src/main/resources/db/migration/V0001__eventlog.sql" language="sql" shadow="orange" code={`CREATE TABLE wallet_eventlog.events (
     id              CHAR(36)     CHARACTER SET ascii NOT NULL,
     namespace       VARCHAR(255) NOT NULL,
     action_id       CHAR(36)     CHARACTER SET ascii NOT NULL,
     action_name     VARCHAR(255) NOT NULL,
-    action_params   JSON         NOT NULL,
+    action_params   LONGTEXT     CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (JSON_VALID(action_params)),
     started_date    DATETIME(6)  NOT NULL,
     completion_date DATETIME(6)  NOT NULL,
     model_id        VARCHAR(255),
     model_type      VARCHAR(255),
     event_type      VARCHAR(255),
-    payload         JSON,
+    payload         LONGTEXT     CHARACTER SET utf8mb4 COLLATE utf8mb4_bin CHECK (JSON_VALID(payload)),
     event_date      DATETIME(6)  NOT NULL,
     delivered       BOOLEAN      NOT NULL,
     PRIMARY KEY (id)
 );
 
-CREATE INDEX idx_events_action_id ON eventlog.events(action_id);
+CREATE INDEX idx_events_action_id ON wallet_eventlog.events(action_id);
 -- MySQL doesn't support partial indexes; the polling query filters
 -- delivered = FALSE at the predicate level instead.
-CREATE INDEX events_pending_fanout ON eventlog.events (delivered, event_type, event_date);
+CREATE INDEX events_pending_fanout ON wallet_eventlog.events (delivered, event_type, event_date);
 
-CREATE TABLE eventlog.event_notifications (
+CREATE TABLE wallet_eventlog.event_notifications (
     id              CHAR(36)     CHARACTER SET ascii NOT NULL,
     event_id        CHAR(36)     CHARACTER SET ascii NOT NULL,
     handler_name    VARCHAR(255) NOT NULL,
     namespace       VARCHAR(255) NOT NULL,
     action_id       CHAR(36)     CHARACTER SET ascii NOT NULL,
     action_name     VARCHAR(255) NOT NULL,
-    action_params   JSON         NOT NULL,
+    action_params   LONGTEXT     CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (JSON_VALID(action_params)),
     started_date    DATETIME(6)  NOT NULL,
     completion_date DATETIME(6)  NOT NULL,
     model_id        VARCHAR(255),
     model_type      VARCHAR(255),
     event_type      VARCHAR(255) NOT NULL,
-    payload         JSON,
+    payload         LONGTEXT     CHARACTER SET utf8mb4 COLLATE utf8mb4_bin CHECK (JSON_VALID(payload)),
     event_date      DATETIME(6)  NOT NULL,
     state           VARCHAR(24)  NOT NULL,
     attempts        INT          NOT NULL DEFAULT 0,
@@ -1362,13 +1374,13 @@ CREATE TABLE eventlog.event_notifications (
     UNIQUE (event_id, handler_name)
 );
 
-CREATE INDEX event_notifications_due ON eventlog.event_notifications (next_retry_at);`} />
+CREATE INDEX event_notifications_due ON wallet_eventlog.event_notifications (state, next_retry_at);`} />
 
 </div>
 
 ### 5c. `V0002__scheduled_tasks.sql` — db-scheduler's table
 
-Required when `ekbatan-distributed-jobs` is on the classpath. The Spring Boot starter pulls it transitively; on Quarkus/Micronaut/Plain Java it's opt-in.
+Required when `ekbatan-distributed-jobs` is on the classpath. The Spring Boot starter pulls it transitively; on Quarkus/Micronaut/Plain Java it's opt-in. It goes where the jobs connection looks by default: on PostgreSQL its `search_path` (normally `public`), on MySQL and MariaDB the app's own database. Services that share one database each need their own: see [Services sharing one database](/reference/tables/scheduled-tasks/#services-sharing-one-database).
 
 <div data-db="pg">
 
@@ -1573,7 +1585,7 @@ plugins {
 
 // Codegen container: MariaDB connected as root because V0000 needs CREATE DATABASE privilege.
 // The wallet user only has access to its own DB; the runtime mariadb_init.sql grants
-// cross-DB rights at runtime, but the codegen container doesn't run that script.
+// it wallet_eventlog at runtime, but the codegen container doesn't run that script.
 jooq {
     withContainer {
         image {
@@ -1599,7 +1611,7 @@ jooq {
 tasks {
     generateJooqClasses {
         // MariaDB has no schemas (schema = database). Only the 'wallet' DB is generated;
-        // the eventlog tables are accessed via the framework's own field constants.
+        // the event tables (wallet_eventlog) are accessed via the framework's own field constants.
         schemas.set(listOf("wallet"))
         basePackageName.set("io.example.wallet.generated.jooq")
         migrationLocations.setFromFilesystem("src/main/resources/db/migration")
@@ -1652,7 +1664,7 @@ plugins {
 
 // Codegen container: MySQL connected as root because V0000 needs CREATE DATABASE privilege.
 // The wallet user only has access to its own DB; the runtime mysql_init.sql grants
-// cross-DB rights at runtime, but the codegen container doesn't run that script.
+// it wallet_eventlog at runtime, but the codegen container doesn't run that script.
 jooq {
     withContainer {
         image {
@@ -1678,7 +1690,7 @@ jooq {
 tasks {
     generateJooqClasses {
         // MySQL has no schemas (schema = database). Only the 'wallet' DB is generated;
-        // the eventlog tables are accessed via the framework's own field constants.
+        // the event tables (wallet_eventlog) are accessed via the framework's own field constants.
         schemas.set(listOf("wallet"))
         basePackageName.set("io.example.wallet.generated.jooq")
         migrationLocations.setFromFilesystem("src/main/resources/db/migration")
@@ -1722,7 +1734,7 @@ sourceSets {
 </div>
 <div data-build="maven" data-db="pg">
 
-Maven's codegen path uses three plugins (the Gradle plugin bundles all three into one). The chain is: **docker-maven-plugin** starts a throwaway Postgres in \`initialize\`, **flyway-maven-plugin** runs your migrations against it in the same phase, then **jooq-codegen-maven** introspects the migrated schema in \`generate-sources\`. \`prepare-package\` tears the container down.
+Maven's codegen path uses three plugins (the Gradle plugin bundles all three into one). The chain is: **docker-maven-plugin** starts a throwaway Postgres in \`initialize\`, **flyway-maven-plugin** runs your migrations against it in the same phase, then **jooq-codegen-maven** introspects the migrated schema in \`generate-sources\`. \`process-sources\` tears the container down.
 
 <CodeBlock filename="pom.xml" language="xml" shadow="default" code={`<!-- 1. Inside <properties>: plugin versions + codegen-container coordinates,
      used as a single source of truth by the three plugins below. -->
@@ -1781,7 +1793,7 @@ Maven's codegen path uses three plugins (the Gradle plugin bundles all three int
         </execution>
         <execution>
             <id>stop-codegen-postgres</id>
-            <phase>prepare-package</phase>
+            <phase>process-sources</phase>
             <goals><goal>stop</goal></goals>
         </execution>
     </executions>
@@ -1897,7 +1909,7 @@ Maven's codegen path uses three plugins (the Gradle plugin bundles all three int
 </div>
 <div data-build="maven" data-db="mariadb">
 
-Maven's codegen path uses three plugins in `<build><plugins>`. **docker-maven-plugin** starts a throwaway MariaDB in `initialize`, **flyway-maven-plugin** runs your migrations against it (also `initialize`), and **jooq-codegen-maven** introspects the schema in `generate-sources`. `prepare-package` tears the container down. The codegen container connects as `root` so `V0000__create_eventlog_database.sql` can `CREATE DATABASE`; the runtime / test containers use a less-privileged user.
+Maven's codegen path uses three plugins in `<build><plugins>`. **docker-maven-plugin** starts a throwaway MariaDB in `initialize`, **flyway-maven-plugin** runs your migrations against it (also `initialize`), and **jooq-codegen-maven** introspects the schema in `generate-sources`. `process-sources` tears the container down. The codegen container connects as `root` so `V0000__create_eventlog_database.sql` can `CREATE DATABASE`; the runtime / test containers use a less-privileged user.
 
 <CodeBlock filename="pom.xml" language="xml" shadow="default" code={`<!-- 1. Inside <properties>: plugin versions + codegen-container coordinates. -->
 <!-- On Quarkus 3.40: Flyway 12.0.0 for both Flyway versions (its BOM keeps Flyway on 12), and
@@ -1932,7 +1944,7 @@ Maven's codegen path uses three plugins in `<build><plugins>`. **docker-maven-pl
                     </ports>
                     <env>
                         <!-- root user has cross-database GRANTs that V0000's CREATE
-                             DATABASE eventlog requires. -->
+                             DATABASE wallet_eventlog requires. -->
                         <MARIADB_ROOT_PASSWORD>\${codegen.db.password}</MARIADB_ROOT_PASSWORD>
                         <MARIADB_DATABASE>\${codegen.db.name}</MARIADB_DATABASE>
                         <TZ>UTC</TZ>
@@ -1956,7 +1968,7 @@ Maven's codegen path uses three plugins in `<build><plugins>`. **docker-maven-pl
         </execution>
         <execution>
             <id>stop-codegen-mariadb</id>
-            <phase>prepare-package</phase>
+            <phase>process-sources</phase>
             <goals><goal>stop</goal></goals>
         </execution>
     </executions>
@@ -1974,7 +1986,7 @@ Maven's codegen path uses three plugins in `<build><plugins>`. **docker-maven-pl
         <!-- "schema" = "database" on MariaDB/MySQL; both namespaces are databases. -->
         <schemas>
             <schema>wallet</schema>
-            <schema>eventlog</schema>
+            <schema>wallet_eventlog</schema>
         </schemas>
         <locations>
             <location>filesystem:src/main/resources/db/migration</location>
@@ -2068,7 +2080,7 @@ Maven's codegen path uses three plugins in `<build><plugins>`. **docker-maven-pl
 </div>
 <div data-build="maven" data-db="mysql">
 
-Maven's codegen path uses three plugins in `<build><plugins>`. **docker-maven-plugin** starts a throwaway MySQL in `initialize`, **flyway-maven-plugin** runs your migrations against it (also `initialize`), and **jooq-codegen-maven** introspects the schema in `generate-sources`. `prepare-package` tears the container down. The codegen container connects as `root` so `V0000__create_eventlog_database.sql` can `CREATE DATABASE`; the runtime / test containers use a less-privileged user.
+Maven's codegen path uses three plugins in `<build><plugins>`. **docker-maven-plugin** starts a throwaway MySQL in `initialize`, **flyway-maven-plugin** runs your migrations against it (also `initialize`), and **jooq-codegen-maven** introspects the schema in `generate-sources`. `process-sources` tears the container down. The codegen container connects as `root` so `V0000__create_eventlog_database.sql` can `CREATE DATABASE`; the runtime / test containers use a less-privileged user.
 
 <CodeBlock filename="pom.xml" language="xml" shadow="default" code={`<!-- 1. Inside <properties>: plugin versions + codegen-container coordinates. -->
 <!-- On Quarkus 3.40, both Flyway versions are 12.0.0: its BOM keeps Flyway on 12. -->
@@ -2102,7 +2114,7 @@ Maven's codegen path uses three plugins in `<build><plugins>`. **docker-maven-pl
                     </ports>
                     <env>
                         <!-- root user has cross-database GRANTs that V0000's CREATE
-                             DATABASE eventlog requires. -->
+                             DATABASE wallet_eventlog requires. -->
                         <MYSQL_ROOT_PASSWORD>\${codegen.db.password}</MYSQL_ROOT_PASSWORD>
                         <MYSQL_DATABASE>\${codegen.db.name}</MYSQL_DATABASE>
                         <TZ>UTC</TZ>
@@ -2126,7 +2138,7 @@ Maven's codegen path uses three plugins in `<build><plugins>`. **docker-maven-pl
         </execution>
         <execution>
             <id>stop-codegen-mysql</id>
-            <phase>prepare-package</phase>
+            <phase>process-sources</phase>
             <goals><goal>stop</goal></goals>
         </execution>
     </executions>
@@ -2143,7 +2155,7 @@ Maven's codegen path uses three plugins in `<build><plugins>`. **docker-maven-pl
         <password>\${codegen.db.password}</password>
         <schemas>
             <schema>wallet</schema>
-            <schema>eventlog</schema>
+            <schema>wallet_eventlog</schema>
         </schemas>
         <locations>
             <location>filesystem:src/main/resources/db/migration</location>
@@ -2366,6 +2378,8 @@ Note what's **NOT** here: no `spring.datasource.*`, no `datasources.default`, no
   ekbatan:
     namespace: example.wallet
     sharding:
+      # The event tables' database, named after this service (step 5).
+      eventlog-schema: wallet_eventlog
       default-shard:
         group: 0
         member: 0
@@ -2407,6 +2421,8 @@ Note what's **NOT** here: no `spring.datasource.*`, no `datasources.default`, no
   ekbatan:
     namespace: example.wallet
     sharding:
+      # The event tables' database, named after this service (step 5).
+      eventlog-schema: wallet_eventlog
       default-shard:
         group: 0
         member: 0
@@ -2483,6 +2499,8 @@ ekbatan.sharding.groups[0].members[0].configs.lock-config.leak-detection-thresho
 <CodeBlock filename="src/main/resources/application.properties" language="properties" shadow="default" code={`ekbatan.namespace=example.wallet
 ekbatan.local-event-handler.handling.enabled=true
 
+# The event tables' database, named after this service (step 5).
+ekbatan.sharding.eventlog-schema=wallet_eventlog
 ekbatan.sharding.default-shard.group=0
 ekbatan.sharding.default-shard.member=0
 ekbatan.sharding.groups[0].group=0
@@ -2517,6 +2535,8 @@ ekbatan.sharding.groups[0].members[0].configs.lock-config.leak-detection-thresho
 <CodeBlock filename="src/main/resources/application.properties" language="properties" shadow="default" code={`ekbatan.namespace=example.wallet
 ekbatan.local-event-handler.handling.enabled=true
 
+# The event tables' database, named after this service (step 5).
+ekbatan.sharding.eventlog-schema=wallet_eventlog
 ekbatan.sharding.default-shard.group=0
 ekbatan.sharding.default-shard.member=0
 ekbatan.sharding.groups[0].group=0
@@ -2598,6 +2618,8 @@ ekbatan.sharding.groups[0].members[0].configs.lock-config.leak-detection-thresho
   ekbatan:
     namespace: example.wallet
     sharding:
+      # The event tables' database, named after this service (step 5).
+      eventlog-schema: wallet_eventlog
       default-shard:
         group: 0
         member: 0
@@ -2640,6 +2662,8 @@ ekbatan.sharding.groups[0].members[0].configs.lock-config.leak-detection-thresho
   ekbatan:
     namespace: example.wallet
     sharding:
+      # The event tables' database, named after this service (step 5).
+      eventlog-schema: wallet_eventlog
       default-shard:
         group: 0
         member: 0
@@ -2923,11 +2947,12 @@ With `ekbatan-local-event-handler` on the classpath (the Spring Boot starter pul
   }
 `} />
 
-Three required methods, plus one optional rename helper:
+Three required methods, plus two optional ones:
 - **`name()`** — cluster-stable handler identifier. Stored in `event_notifications.handler_name`. **Don't rename casually** — changing it makes future notifications use a new handler identity, while queued rows under the old name only resolve if that old name is listed in `aliases()`. Already fanned-out historical events are not replayed for the new name; only source events still marked `delivered=false` can be backfilled.
 - **`aliases()`** — optional previous names for the same logical handler. Use this when you rename a handler but still need to process rows that were already written with the old `handler_name`. The handling job can resolve old rows through `aliases()`, but the fan-out job writes only the current `name()` for new rows.
 - **`eventType()`** — the typed payload class; drives JSON deserialization from the outbox row's `payload` column.
 - **`handle(envelope)`** — your logic. `envelope.event` is the typed payload; `envelope.actionParams` is the source Action's params as a Jackson `ObjectNode` (so you can read fields the event itself doesn't carry).
+- **`timeout()`** — optional time limit for this handler's calls, longer or shorter than the job's. Leave it out to use the job's limit, 1 minute unless set. See [Handler time limit](/reference/events/local-event-handler/#handler-time-limit).
 
 Calling `executor.execute(...)` dispatches another Action — its update + event commit atomically in their own transaction (the **listen-to-yourself** pattern: side-effects from a handler are themselves recorded in the same outbox).
 
@@ -2993,7 +3018,7 @@ The shape of a job:
 - **`schedule()`** — a db-scheduler `Schedule`. `FixedDelay`, `Cron`, `DailyAt`, etc. are all supported.
 - **`execute(ctx)`** — runs on whichever cluster member won the lease for the current slot. Read from repositories freely (no transaction owned by the job); dispatch `Action`s via the injected `ActionExecutor` — each one opens its own short transaction, emits its events, and commits.
 
-The headline pattern is **job invokes action**: the job is just a scheduling trigger, the business logic lives in the Action. Same Action a REST endpoint would call; same `eventlog.events` rows produced; same downstream handlers fire. The job doesn't need to know about the events or the handlers — it just dispatches the Action and moves on.
+The headline pattern is **job invokes action**: the job is just a scheduling trigger, the business logic lives in the Action. Same Action a REST endpoint would call; same `events` rows produced; same downstream handlers fire. The job doesn't need to know about the events or the handlers — it just dispatches the Action and moves on.
 
 ## 13. Run + verify
 
@@ -3069,20 +3094,24 @@ You should see `eventlog.events` and `eventlog.event_notifications`.
 <div data-db="mariadb">
 
 ```bash
-docker compose exec wallet-db mariadb -uwallet -pwallet -e "SHOW TABLES IN eventlog"
+docker compose exec wallet-db mariadb -uwallet -pwallet -e "SHOW TABLES IN wallet_eventlog"
 ```
+
+You should see `events` and `event_notifications`.
 
 </div>
 
 <div data-db="mysql">
 
 ```bash
-docker compose exec wallet-db mysql -uwallet -pwallet -e "SHOW TABLES IN eventlog"
+docker compose exec wallet-db mysql -uwallet -pwallet -e "SHOW TABLES IN wallet_eventlog"
 ```
+
+You should see `events` and `event_notifications`.
 
 </div>
 
-If you see the eventlog tables, Flyway ran the migration files in `src/main/resources/db/migration`, including the Ekbatan eventlog schema, and the app is fully wired.
+If you see the two event tables, Flyway ran the migration files in `src/main/resources/db/migration`, including Ekbatan's event tables, and the app is fully wired.
 
 ## 14. Use the example projects as your reference
 
@@ -3099,7 +3128,7 @@ AI assistants benefit from the same matrix — point them at `ekbatan-examples/`
 
 ## After setup
 
-→ **[Your first Action](/learn/your-first-action/)** — write `WalletDepositAction` and watch a row land in `eventlog.events` after the commit.
+→ **[Your first Action](/learn/your-first-action/)** — write `WalletDepositAction` and watch a row land in the `events` table after the commit.
 
 <LearnPager current="complete-project-setup" />
 

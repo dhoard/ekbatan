@@ -3,6 +3,7 @@ package io.ekbatan.core.shard;
 import static io.ekbatan.core.shard.DatabaseRegistry.Builder.databaseRegistry;
 
 import io.ekbatan.core.config.ShardingConfig;
+import io.ekbatan.core.internal.EventlogSchema;
 import io.ekbatan.core.internal.Validate;
 import io.ekbatan.core.persistence.ConnectionProvider;
 import io.ekbatan.core.persistence.TransactionManager;
@@ -52,9 +53,18 @@ public final class DatabaseRegistry implements AutoCloseable {
     /** What to do with a shard this deployment has not configured. */
     public final UnknownShardPolicy unknownShardPolicy;
 
+    /**
+     * The schema that holds the event tables, {@code events} and {@code event_notifications}; on
+     * MySQL and MariaDB, the database. {@code eventlog} unless set. Ekbatan's own event-table
+     * queries use it on every shard; {@link #primary} and {@link #secondary} are not changed by
+     * it, so the app's own queries that name an {@code eventlog} schema still mean that one.
+     */
+    public final String eventlogSchema;
+
     private DatabaseRegistry(Builder builder) {
         this.transactionManagers = Collections.unmodifiableMap(builder.transactionManagers);
         this.unknownShardPolicy = builder.unknownShardPolicy;
+        this.eventlogSchema = builder.eventlogSchema;
         Validate.isTrue(!this.transactionManagers.isEmpty(), "at least one database is required");
         this.defaultShard = builder.defaultShard.orElseGet(() -> {
             Validate.isTrue(
@@ -184,7 +194,9 @@ public final class DatabaseRegistry implements AutoCloseable {
                         .anyMatch(id -> id.equals(config.defaultShard)),
                 "defaultShard must reference a registered database");
 
-        var builder = databaseRegistry().withUnknownShardPolicy(config.unknownShardPolicy);
+        var builder = databaseRegistry()
+                .withUnknownShardPolicy(config.unknownShardPolicy)
+                .withEventlogSchema(config.eventlogSchema);
 
         for (var group : config.groups) {
             for (var member : group.members) {
@@ -221,6 +233,7 @@ public final class DatabaseRegistry implements AutoCloseable {
         private final Map<ShardIdentifier, TransactionManager> transactionManagers = new LinkedHashMap<>();
         private Optional<ShardIdentifier> defaultShard = Optional.empty();
         private UnknownShardPolicy unknownShardPolicy = UnknownShardPolicy.USE_DEFAULT_SHARD;
+        private String eventlogSchema = EventlogSchema.DEFAULT;
 
         private Builder() {}
 
@@ -264,6 +277,23 @@ public final class DatabaseRegistry implements AutoCloseable {
         public Builder withUnknownShardPolicy(UnknownShardPolicy unknownShardPolicy) {
             this.unknownShardPolicy =
                     unknownShardPolicy == null ? UnknownShardPolicy.USE_DEFAULT_SHARD : unknownShardPolicy;
+            return this;
+        }
+
+        /**
+         * Sets the schema that holds the event tables ({@code events} and
+         * {@code event_notifications}); on MySQL and MariaDB, the database. Optional; omitting it,
+         * or passing null, selects {@code eventlog}. The tables must already exist under this name:
+         * Ekbatan's queries use it, the migrations are the app's own. 1 to 63 lowercase letters,
+         * digits or underscores, not starting with a digit.
+         *
+         * @param eventlogSchema the name.
+         * @return this builder, for chaining.
+         * @throws IllegalArgumentException if the name breaks that rule.
+         */
+        public Builder withEventlogSchema(String eventlogSchema) {
+            this.eventlogSchema =
+                    eventlogSchema == null ? EventlogSchema.DEFAULT : EventlogSchema.validate(eventlogSchema);
             return this;
         }
 

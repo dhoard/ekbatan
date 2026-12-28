@@ -18,3 +18,12 @@ ekbatan:
                   # a placeholder, resolved by Spring before Ekbatan reads it
                   ApplicationName: ${EKBATAN_DI_APPLICATION_NAME:ekbatan-spring-di}
                   options: "-c statement_timeout=4321"
+  # A one-second time limit on each handler call, then the limit turned off: no call is cut off.
+  # WidgetCreatedSlowHandler takes two seconds for one widget; the test sees it run to its end.
+  local-event-handler:
+    handling-handler-timeout: PT1S
+    handling-handler-timeout-enabled: false
+  # The jobs table under a schema of the app's own (migration V0005): db-scheduler uses
+  # di_jobs.scheduled_tasks.
+  jobs:
+    schema: di_jobs

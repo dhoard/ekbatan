@@ -214,6 +214,51 @@ class ShardingConfigJacksonBindingTest {
                 .hasMessageContaining("unknownShardPolicy must be 'useDefaultShard' or 'fail'");
     }
 
+    // -- eventlogSchema, the schema that holds the event tables ------------------------------
+
+    @Test
+    void should_name_the_event_tables_schema_eventlog_when_yaml_omits_it() {
+        var config = MAPPER.readValue(minimalYaml(""), ShardingConfig.class);
+
+        assertThat(config.eventlogSchema).isEqualTo("eventlog");
+    }
+
+    @Test
+    void should_bind_the_event_tables_schema_from_yaml() {
+        var config = MAPPER.readValue(minimalYaml("eventlogSchema: orders_eventlog\n"), ShardingConfig.class);
+
+        assertThat(config.eventlogSchema).isEqualTo("orders_eventlog");
+    }
+
+    @Test
+    void should_refuse_an_event_tables_schema_the_migrations_and_the_queries_would_not_agree_on() {
+        assertThatThrownBy(() -> MAPPER.readValue(minimalYaml("eventlogSchema: Orders\n"), ShardingConfig.class))
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .rootCause()
+                .hasMessage("eventlogSchema must be 1 to 63 lowercase letters, digits or underscores, not starting"
+                        + " with a digit; got 'Orders'");
+    }
+
+    @Test
+    void should_keep_the_event_tables_schema_set_in_code() {
+        var config = ShardingConfig.Builder.shardingConfig()
+                .defaultShard(ShardIdentifier.DEFAULT)
+                .withGroup(ShardGroupConfig.Builder.shardGroupConfig()
+                        .group(0)
+                        .name("global")
+                        .withMember(ShardMemberConfig.Builder.shardMemberConfig()
+                                .member(0)
+                                .primaryConfig(DataSourceConfig.Builder.dataSourceConfig()
+                                        .jdbcUrl("jdbc:postgresql://primary:5432/db")
+                                        .build())
+                                .build())
+                        .build())
+                .eventlogSchema("orders_eventlog")
+                .build();
+
+        assertThat(config.eventlogSchema).isEqualTo("orders_eventlog");
+    }
+
     private static String minimalYaml(String extra) {
         return extra + """
                 defaultShard:

@@ -12,6 +12,7 @@ import io.ekbatan.core.shard.DatabaseRegistry;
 import io.ekbatan.distributedjobs.config.JobsConfig;
 import io.ekbatan.events.localeventhandler.config.LocalEventHandlerConfig;
 import io.quarkus.arc.All;
+import io.quarkus.arc.DefaultBean;
 import io.smallrye.config.EnvConfigSource;
 import jakarta.enterprise.inject.Disposes;
 import jakarta.enterprise.inject.Instance;
@@ -68,10 +69,14 @@ public class EkbatanCoreConfiguration {
      * {@code @JsonPOJOBuilder} / {@code @JsonIgnore}, so the {@link JavaPropsMapper} below picks
      * it up without any extra module registration.
      *
+     * <p>{@code @DefaultBean}: an application's own {@link ShardingConfig} bean takes this one's place, and
+     * the {@code ekbatan.sharding.*} keys are then not read.
+     *
      * @return the parsed {@link ShardingConfig} for the running application.
      */
     @Produces
     @Singleton
+    @DefaultBean
     public ShardingConfig ekbatanShardingConfig() {
         var config = ConfigProvider.getConfig();
         // The prefix has no hyphens so it's already canonical; for consistency with the optional
@@ -113,6 +118,7 @@ public class EkbatanCoreConfiguration {
      */
     @Produces
     @Singleton
+    @DefaultBean
     public JobsConfig ekbatanJobsConfig() {
         return bindSubtree("ekbatan.jobs.", JobsConfig.class, JobsConfig::defaults);
     }
@@ -126,6 +132,7 @@ public class EkbatanCoreConfiguration {
      */
     @Produces
     @Singleton
+    @DefaultBean
     public LocalEventHandlerConfig ekbatanLocalEventHandlerConfig() {
         return bindSubtree(
                 "ekbatan.local-event-handler.", LocalEventHandlerConfig.class, LocalEventHandlerConfig::defaults);
@@ -285,11 +292,14 @@ public class EkbatanCoreConfiguration {
     /**
      * Builds the {@link DatabaseRegistry} that owns connection pools for every shard member.
      *
+     * <p>{@code @DefaultBean}: an application's own {@link DatabaseRegistry} bean takes this one's place.
+     *
      * @param shardingConfig the sharding topology resolved from configuration.
      * @return a registry that opens pools eagerly and is closed by {@link #closeDatabaseRegistry}.
      */
     @Produces
     @Singleton
+    @DefaultBean
     public DatabaseRegistry ekbatanDatabaseRegistry(ShardingConfig shardingConfig) {
         return DatabaseRegistry.fromConfig(shardingConfig);
     }
@@ -312,6 +322,7 @@ public class EkbatanCoreConfiguration {
      */
     @Produces
     @Singleton
+    @DefaultBean
     public Clock ekbatanClock() {
         return Clock.systemUTC();
     }
@@ -324,6 +335,7 @@ public class EkbatanCoreConfiguration {
      */
     @Produces
     @Singleton
+    @DefaultBean
     public JsonMapper ekbatanJsonMapper() {
         return JsonMapper.builder().build();
     }
@@ -337,6 +349,7 @@ public class EkbatanCoreConfiguration {
      */
     @Produces
     @Singleton
+    @DefaultBean
     public RepositoryRegistry ekbatanRepositoryRegistry(@All List<AbstractRepository<?, ?, ?, ?>> repositories) {
         return RepositoryRegistry.Builder.repositoryRegistry()
                 .withRepositories(repositories)
@@ -356,6 +369,7 @@ public class EkbatanCoreConfiguration {
      */
     @Produces
     @Singleton
+    @DefaultBean
     @SuppressWarnings({"unchecked", "rawtypes"})
     public ActionRegistry ekbatanActionRegistry(@All List<Action<?, ?>> actions) {
         return (ActionRegistry) ActionRegistry.Builder.actionRegistry()
@@ -380,6 +394,7 @@ public class EkbatanCoreConfiguration {
      */
     @Produces
     @Singleton
+    @DefaultBean
     public ActionExecutor ekbatanActionExecutor(
             EkbatanProperties config,
             DatabaseRegistry databaseRegistry,

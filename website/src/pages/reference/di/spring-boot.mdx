@@ -245,6 +245,12 @@ Both kebab-case and camelCase config keys are accepted; the starter normalizes k
 
 Every value there is treated as a secret and never printed, and `username` and `password` may be left out when the login needs none. Every field, the rules, and each way to log in: [Connecting to the database](/reference/connecting/).
 
+**Where the event tables live.** `ekbatan.sharding.eventlog-schema` names the schema that holds `events` and `event_notifications`; `eventlog` when left out. On MySQL and MariaDB every service on a server needs its own, such as `wallet_eventlog`. See [The schema's name](/reference/tables/events/#the-schemas-name).
+
+**Where the jobs table lives.** `ekbatan.jobs.schema` names the schema (on MySQL and MariaDB, the database) that holds `scheduled_tasks`; left out, the table is used without a schema, wherever the jobs connection looks by default. Services that share one database each need their own. See [Services sharing one database](/reference/tables/scheduled-tasks/#services-sharing-one-database).
+
+**One Ekbatan app per process.** A configuration file has one `ekbatan` section, and it can't hold several apps. The starter builds one app from it: one registry, one executor, one set of jobs. Modules that share a database and a namespace are one app, run by that one executor. A module that needs a database or a namespace of its own is a second service: it reads its own configuration file in its own process. Nothing checks this.
+
 ### 5. Use it
 
 ```java
@@ -430,12 +436,16 @@ See [`ekbatan-examples/spring-boot-wallet-rest-gradle-pg`](https://github.com/ek
 | Property | Default | Purpose |
 |---|---|---|
 | `ekbatan.namespace` | required | Stamped on every `eventlog.events` row; drives Kafka topic naming if you stream events. Must be **dot-separated identifiers, like a Java package** - letters, digits and underscores. Hyphens are rejected at startup: write `my_service`, not `my-service`. |
+| `ekbatan.sharding.eventlog-schema` | `eventlog` | The schema (on MySQL and MariaDB, the database) that holds `events` and `event_notifications`. On MySQL and MariaDB every service on a server needs its own - see [The schema's name](/reference/tables/events/#the-schemas-name) |
 | `ekbatan.local-event-handler.handling.enabled` | `false` | Run `EventHandlingJob` in this process. Off by default so deployments with external consumers (Kafka) keep their `@EkbatanEventHandler` beans without an in-process consumer. |
 | `ekbatan.local-event-handler.fanout-poll-delay` / `handling-poll-delay` / `fanout-batch-size` / `handling-batch-size` / `handling-max-backoff-cap` / `handling-retention-window` | sensible defaults | Tunables for the fan-out and dispatch jobs — see [docs/events/local-event-handler.md](/reference/events/local-event-handler/) |
+| `ekbatan.local-event-handler.handling-handler-timeout` | `PT1M` | Time limit for each handler call. A call still running after it is recorded as failed and retried - see [Handler time limit](/reference/events/local-event-handler/#handler-time-limit) |
+| `ekbatan.local-event-handler.handling-handler-timeout-enabled` | `true` | `false` turns the time limit off for every handler, a handler's own `timeout()` included |
 | `ekbatan.jobs.polling-interval` / `heartbeat-interval` / `shutdown-max-wait` | sensible defaults | Tunables for `JobRegistry` — see [docs/jobs/distributed-jobs.md](/reference/jobs/distributed-jobs/) |
+| `ekbatan.jobs.schema` | none | The schema (on MySQL and MariaDB, the database) that holds `scheduled_tasks`. Services that share one database each need their own - see [Services sharing one database](/reference/tables/scheduled-tasks/#services-sharing-one-database) |
 | `ekbatan.spring.allow-boot-database-auto-configuration` | `false` | Escape hatch for advanced Spring apps. Set to `true` only when you deliberately want Boot's own single-datasource DataSource/Flyway auto-configuration to run. |
 
-All rows above also accept camelCase aliases: `ekbatan.localEventHandler.*`, `fanoutPollDelay`, `handlingPollDelay`, `handlingMaxBackoffCap`, `handlingRetentionWindow`, `ekbatan.jobs.pollingInterval`, `heartbeatInterval`, and `shutdownMaxWait`.
+All rows above also accept camelCase aliases: `ekbatan.sharding.eventlogSchema`, `ekbatan.localEventHandler.*`, `fanoutPollDelay`, `handlingPollDelay`, `handlingMaxBackoffCap`, `handlingRetentionWindow`, `handlingHandlerTimeout`, `handlingHandlerTimeoutEnabled`, `ekbatan.jobs.pollingInterval`, `heartbeatInterval`, and `shutdownMaxWait`.
 
 Every duration is ISO-8601 (`PT0.2S`, `PT10S`, `P7D`); shorthand such as `10s` and bare numbers are refused at startup. See [Durations](/reference/connecting/#durations).
 

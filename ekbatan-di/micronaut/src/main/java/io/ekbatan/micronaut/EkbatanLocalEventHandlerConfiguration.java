@@ -9,6 +9,7 @@ import io.ekbatan.events.localeventhandler.job.EventHandlingJob;
 import io.micronaut.context.annotation.Bean;
 import io.micronaut.context.annotation.Factory;
 import io.micronaut.context.annotation.Requires;
+import io.micronaut.context.annotation.Secondary;
 import jakarta.inject.Singleton;
 import java.time.Clock;
 import java.util.List;
@@ -40,6 +41,7 @@ public class EkbatanLocalEventHandlerConfiguration {
      */
     @Bean
     @Singleton
+    @Secondary
     public EventHandlerRegistry ekbatanEventHandlerRegistry(List<EventHandler<?>> handlers) {
         return EventHandlerRegistry.eventHandlerRegistry()
                 .withHandlers(handlers)
@@ -59,6 +61,7 @@ public class EkbatanLocalEventHandlerConfiguration {
      */
     @Bean
     @Singleton
+    @Requires(missingBeans = EventFanoutJob.class)
     public EventFanoutJob ekbatanEventFanoutJob(
             DatabaseRegistry databaseRegistry,
             EventHandlerRegistry handlerRegistry,
@@ -91,6 +94,7 @@ public class EkbatanLocalEventHandlerConfiguration {
     @Bean
     @Singleton
     @Requires(property = "ekbatan.local-event-handler.handling.enabled", value = "true")
+    @Requires(missingBeans = EventHandlingJob.class)
     public EventHandlingJob ekbatanEventHandlingJob(
             DatabaseRegistry databaseRegistry,
             EventHandlerRegistry handlerRegistry,
@@ -106,6 +110,8 @@ public class EkbatanLocalEventHandlerConfiguration {
         localEventHandlerConfig.handlingBatchSize.ifPresent(builder::batchSize);
         localEventHandlerConfig.handlingMaxBackoffCap.ifPresent(builder::maxBackoffCap);
         localEventHandlerConfig.handlingRetentionWindow.ifPresent(builder::retentionWindow);
+        localEventHandlerConfig.handlingHandlerTimeout.ifPresent(builder::handlerTimeout);
+        localEventHandlerConfig.handlingHandlerTimeoutEnabled.ifPresent(builder::handlerTimeoutEnabled);
         return builder.build();
     }
 }

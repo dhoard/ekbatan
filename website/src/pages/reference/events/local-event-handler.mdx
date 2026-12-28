@@ -73,6 +73,8 @@ Multiple handlers may subscribe to the same event type; each gets its own `event
 
 The registry keys subscriptions by the event class's simple name, matching `eventlog.events.event_type`. It allows multiple handlers for the same event class, but rejects two different event classes with the same simple name because those would be indistinguishable in the outbox. Handler names and aliases must be globally unique.
 
+Each call to `handle(...)` has a time limit, 1 minute unless you set another. A handler can set its own by overriding `timeout()` - see [Handler time limit](#handler-time-limit).
+
 ### Renaming a handler safely
 
 Assume version 1 of your app had this handler:
@@ -196,7 +198,7 @@ ekbatan:
 
 The opt-in for `EventHandlingJob` exists because some deployments want the fan-out path on (so events leave the outbox into `event_notifications`) without running handlers locally — e.g. a separate worker process picks them up. Default is **off**.
 
-The DI integrations accept both root spellings: `ekbatan.local-event-handler.*` and `ekbatan.localEventHandler.*`. Leaf properties can also be kebab-case or camelCase, for example `fanout-poll-delay` / `fanoutPollDelay`, `handling-poll-delay` / `handlingPollDelay`, `fanout-batch-size` / `fanoutBatchSize`, `handling-batch-size` / `handlingBatchSize`, `handling-max-backoff-cap` / `handlingMaxBackoffCap`, and `handling-retention-window` / `handlingRetentionWindow`.
+The DI integrations accept both root spellings: `ekbatan.local-event-handler.*` and `ekbatan.localEventHandler.*`. Leaf properties can also be kebab-case or camelCase, for example `fanout-poll-delay` / `fanoutPollDelay`, `handling-poll-delay` / `handlingPollDelay`, `fanout-batch-size` / `fanoutBatchSize`, `handling-batch-size` / `handlingBatchSize`, `handling-max-backoff-cap` / `handlingMaxBackoffCap`, `handling-retention-window` / `handlingRetentionWindow`, `handling-handler-timeout` / `handlingHandlerTimeout`, and `handling-handler-timeout-enabled` / `handlingHandlerTimeoutEnabled`.
 
 ## Schema additions
 
@@ -261,10 +263,10 @@ Events whose `event_type` has no current subscriber are also left with `delivere
 
 1. Drain a batch of due notifications from the primary database (`state IN ('PENDING', 'FAILED') AND next_retry_at <= now()`, limited, ordered by `next_retry_at`). Dispatch reads from primary to avoid invoking handlers from stale replica rows that were already marked complete.
 2. **Pre-flight expiry check** — if `now > event_date + retentionWindow` (default 7 days), transition straight to `EXPIRED` without invoking the handler. Stale events don't burn CPU.
-3. For each non-expired notification, invoke the handler in parallel on a virtual thread:
+3. For each non-expired notification, invoke the handler in parallel on a virtual thread, each call under a [time limit](#handler-time-limit):
    - **Success** → `state=SUCCEEDED`, `attempts++`.
-   - **Exception** + still within retention → `state=FAILED`, `attempts++`, `next_retry_at = now + capped-exponential-backoff(attempts)`.
-   - **Exception** + past retention → `state=EXPIRED`, `attempts++`.
+   - **Exception, or out of time** + still within retention → `state=FAILED`, `attempts++`, `next_retry_at = now + capped-exponential-backoff(attempts)`.
+   - **Exception, or out of time** + past retention → `state=EXPIRED`, `attempts++`.
 4. Bucket the outcomes and commit one batch UPDATE per bucket (succeeded / preflight-expired / postfailure-expired / retry-by-attempts).
 5. If anything was drained, loop immediately; otherwise sleep `handlingPollDelay`.
 
@@ -272,13 +274,91 @@ The backoff is capped exponential: `30s × 2^(attempts−1)`, capped at `maxBack
 
 The default `retentionWindow` is 7 days — events that can't be handled in a week become permanent failures. Both the cap and the window are configurable on the job builders.
 
+## Handler time limit
+
+Every handler call has a time limit: **1 minute** unless you set another. A call that is still running when its limit passes no longer holds up its batch, or the rounds after it.
+
+What happens when a call runs out of time:
+
+- The job stops waiting for it and interrupts its virtual thread.
+- The notification is recorded exactly as if the handler had thrown: `FAILED` with the usual backoff, or `EXPIRED` when the next retry would land past the retention window.
+- The rest of the batch is saved as usual, and the job moves on.
+- One WARN line is logged, at the same level as a handler that threw:
+
+  ```
+  Handler 'widget-indexer' timed out after PT1M while processing event 0f8c3b1e-... (attempts=0)
+  ```
+
+The limit counts from the moment the call starts, not from when the notification was read.
+
+**What can't be stopped.** Java can only ask a call to stop. Most waiting ends at once when the call is interrupted: `Thread.sleep`, waiting on a queue or a latch, and socket reads and writes on a virtual thread (the socket is closed). A call that swallows `InterruptedException`, or keeps working without looking at it, goes on running in the background. The job no longer waits for it, and when it ends nothing more is logged or written for it: its notification already says `FAILED`.
+
+**A late finish and the retry can both run.** A call that was cut off may still be running, or may have done its work after all, when the retry starts. The same event is then handled twice - one more reason [handlers must be idempotent](#handlers-must-be-idempotent).
+
+**Give every external call its own timeout.** The time limit is a safety net, not a replacement. An HTTP client, database driver or broker client with its own timeout ends the call cleanly, with an error your handler sees.
+
+Set the limit for every handler on the job, or turn it off:
+
+```java
+EventHandlingJob.eventHandlingJob()
+        // ...
+        .handlerTimeout(Duration.ofSeconds(30))   // every handler call; 1 minute when left out
+        .handlerTimeoutEnabled(false)              // or: no limit at all
+        .build();
+```
+
+With a DI integration:
+
+```yaml
+ekbatan:
+  local-event-handler:
+    handling-handler-timeout: PT30S          # 1 minute when left out
+    handling-handler-timeout-enabled: true   # false: no limit at all
+```
+
+A handler that needs a different limit returns it from `timeout()`. The default, `Optional.empty()`, means "use the job's limit":
+
+```java
+@Override
+public Optional<Duration> timeout() {
+    return Optional.of(Duration.ofMinutes(5));   // this handler only; longer or shorter than the job's
+}
+```
+
+Which limit applies:
+
+- With `handlerTimeoutEnabled(false)`, no call is ever cut off, a handler's own `timeout()` included. The job waits for every call, as it did before the limit existed.
+- Otherwise a handler's own `timeout()` wins, then the job's `handlerTimeout`, then 1 minute.
+
+A limit of zero or less stops the application at startup, with a message naming the setting or the handler. To have no limit, turn it off instead.
+
+The `ekbatan.events.handler.duration` metric records a call that ran out of time with `outcome=timed_out` and the time the job waited for it. See [Observability](/reference/runtime/observability/).
+
+> Upgrading from 1.3.2 or earlier: see [Upgrading](/reference/upgrading/#handler-calls-have-a-time-limit).
+
+## Numbers reach the handler exactly
+
+The handler gets the event's numbers as they were written. The payload is read from the database with every digit and then mapped onto your event class, so a `BigDecimal` field gets `120.50`, not `120.5`, and a `BigInteger` or `long` field gets every digit. `action_params` is read the same way. The limits are listed with [`eventlog.events`](/reference/tables/events/#numbers-are-kept-exactly).
+
+## Times with an offset
+
+Use UTC times (`Instant`) in events. If an event keeps a time with an offset, such as an `OffsetDateTime` of `2026-03-14T14:00+03:30`, the event row keeps it as written, but the handler gets the same moment in UTC: `2026-03-14T10:30Z`. The handler reads events with your app's Jackson mapper, and Jackson moves a time with an offset to UTC unless you turn that off:
+
+```java
+JsonMapper.builder()
+        .disable(DateTimeFeature.ADJUST_DATES_TO_CONTEXT_TIME_ZONE)
+        .build();
+```
+
+Without DI, hand that mapper to the handling job. With Spring Boot, set `spring.jackson.datatype.datetime.adjust-dates-to-context-time-zone=false`. The Quarkus and Micronaut starters' own `JsonMapper` has Jackson's defaults. Python and Rust handlers keep the offset. See [Types across ports](/reference/events/types-across-ports/).
+
 ## Handlers must be idempotent
 
 The pipeline guarantees **at-least-once** delivery — never less, occasionally more. Handlers can run twice for the same event in realistic scenarios:
 
 - The handler succeeds but the dispatch JVM crashes before the notification is marked `SUCCEEDED`. The next round picks the row up again and re-invokes the handler.
 - The handler partially succeeds (sends an email, then fails to write a follow-up row). The dispatch job marks the notification `FAILED`. On retry, the email goes out a second time.
-- A handler invocation takes longer than the polling delay, the round times out, db-scheduler reschedules, and the row is re-claimed.
+- A handler call runs past its [time limit](#handler-time-limit) and is recorded as failed, but keeps going because it ignores the interrupt, or finishes its work just as the limit passes. Its retry then handles the same event again.
 
 Practical patterns:
 
@@ -331,3 +411,4 @@ The in-process and Debezium/Kafka paths can coexist on the same `eventlog.events
 - [Distributed background jobs](/reference/jobs/distributed-jobs/) — `EventFanoutJob` and `EventHandlingJob` are themselves `DistributedJob`s
 - [Wiring with Spring Boot](/reference/di/spring-boot/) / [Quarkus](/reference/di/quarkus/) / [Micronaut](/reference/di/micronaut/) — `@EkbatanEventHandler` discovery
 - [Streaming via Debezium → Kafka](/reference/events/streaming/) — the alternative consumer path
+- [Types across ports](/reference/events/types-across-ports/) — what a Python or Rust service sends and receives

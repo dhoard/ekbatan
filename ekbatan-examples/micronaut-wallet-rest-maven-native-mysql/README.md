@@ -17,8 +17,8 @@ Same native-machinery deltas as the PG sibling — see [`micronaut-wallet-rest-m
 | Concern | What's different vs. PG |
 |---|---|
 | Migration types | **`CHAR(36) CHARACTER SET ascii`** for UUID columns (no native UUID type); `JSON` for payloads; `DATETIME(6)` for timestamps; no partial indexes |
-| `eventlog` | a separate **database**, not a schema; created by `V0000__create_eventlog_database.sql` |
-| Cross-database privilege | `src/main/resources/mysql_init.sql` grants the `wallet` user `ALL PRIVILEGES ON *.*` |
+| `wallet_eventlog` | the event tables' own **database**, not a schema, named after the service (`ekbatan.sharding.eventlogSchema` in the config); created by `V0000__create_eventlog_database.sql` |
+| Cross-database privilege | `src/main/resources/mysql_init.sql` grants the `wallet` user `ALL PRIVILEGES ON wallet_eventlog.*` |
 | `<forcedType>` entries in `pom.xml` | `InstantConverter`, `JSONObjectNodeConverter`, **plus** `UuidStringConverter` for `CHAR(36)` matching `.*\.id|.*_id` |
 | Generated jOOQ package | `io.example.wallet.generated.jooq.tables.*` (single-database codegen) |
 

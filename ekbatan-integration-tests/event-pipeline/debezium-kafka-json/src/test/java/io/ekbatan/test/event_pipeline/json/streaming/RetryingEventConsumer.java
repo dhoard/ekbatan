@@ -19,7 +19,9 @@ import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -52,7 +54,11 @@ public class RetryingEventConsumer implements AutoCloseable {
         this.handler = handler;
         this.dlqTopic = dlqTopic;
         this.maxRetries = maxRetries;
-        this.objectMapper = new ObjectMapper();
+        // Reads a number with a fraction as written: payload and action_params are JSON text inside the
+        // Debezium message, and a plain new ObjectMapper() would read 120.50 as the double 120.5.
+        this.objectMapper = JsonMapper.builder()
+                .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .build();
 
         var consumerProps = new Properties();
         consumerProps.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);

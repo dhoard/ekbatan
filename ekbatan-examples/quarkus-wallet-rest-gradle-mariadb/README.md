@@ -32,8 +32,8 @@ in one place:
 | `JSONB` (Postgres) | `JSON` |
 | `TIMESTAMP` (Postgres) | `DATETIME(6)` |
 | Partial indexes (`WHERE delivered=FALSE`) | Full indexes (MariaDB doesn't support partial) |
-| `CREATE SCHEMA eventlog` (Postgres) | `CREATE DATABASE eventlog` (`schema` ≡ `database` in MariaDB) |
-| User privileges across databases | `mariadb_init.sql` runs `GRANT ALL PRIVILEGES ON *.* TO 'wallet'@'%'` during container init |
+| `CREATE SCHEMA eventlog` (Postgres) | `CREATE DATABASE wallet_eventlog` (named after the service; `schema` ≡ `database` in MariaDB) |
+| User privileges across databases | `mariadb_init.sql` runs `GRANT ALL PRIVILEGES ON wallet_eventlog.* TO 'wallet'@'%'` during container init |
 | JOOQ codegen container | `mariadb:11.8` (configured in `build.gradle.kts`'s `jooq { withContainer { ... } }` block) |
 | JOOQ converters | `JSONObjectNodeConverter` for `JSON` (not `JSONB...`); no UUID converter needed (MariaDB has native `UUID`) |
 | Flyway dialect | `org.flywaydb:flyway-mysql` (MariaDB uses the MySQL Flyway dialect) |

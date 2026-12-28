@@ -8,6 +8,7 @@ import static io.ekbatan.core.repository.RepositoryRegistry.Builder.repositoryRe
 import static io.ekbatan.core.shard.DatabaseRegistry.Builder.databaseRegistry;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.example.finance.proto.WalletAwkwardEvent;
 import com.example.finance.proto.WalletCreatedEvent;
 import com.example.finance.proto.WalletMoneyDepositedEvent;
 import io.debezium.testing.testcontainers.ConnectorConfiguration;
@@ -16,6 +17,7 @@ import io.ekbatan.core.action.ActionExecutor;
 import io.ekbatan.core.persistence.TransactionManager;
 import io.ekbatan.flyway.FlywayMigrator;
 import io.ekbatan.test.event_pipeline.common.router.EventRoute;
+import io.ekbatan.test.event_pipeline.common.wallet.action.WalletAwkwardAction;
 import io.ekbatan.test.event_pipeline.common.wallet.action.WalletCreateAction;
 import io.ekbatan.test.event_pipeline.common.wallet.action.WalletDepositMoneyAction;
 import io.ekbatan.test.event_pipeline.common.wallet.models.Wallet;
@@ -48,6 +50,7 @@ class EventStreamingProtobufSmtIntegrationTest {
     private static final String RAW_TOPIC = "dbserver1.eventlog.events";
     private static final String EVENT_TOPIC_CREATED = "ekbatan." + NAMESPACE + ".event.WalletCreatedEvent";
     private static final String EVENT_TOPIC_DEPOSITED = "ekbatan." + NAMESPACE + ".event.WalletMoneyDepositedEvent";
+    private static final String EVENT_TOPIC_AWKWARD = "ekbatan." + NAMESPACE + ".event.WalletAwkwardEvent";
 
     private static final Path SMT_JAR = Path.of(System.getProperty("smt.plugin.jar"));
     private static final Path PAYLOAD_DESCRIPTORS = Path.of(System.getProperty("smt.payload.descriptors"));
@@ -109,6 +112,7 @@ class EventStreamingProtobufSmtIntegrationTest {
         var actionRegistry = actionRegistry()
                 .withAction(WalletCreateAction.class, new WalletCreateAction(Clock.systemUTC()))
                 .withAction(WalletDepositMoneyAction.class, new WalletDepositMoneyAction(Clock.systemUTC(), walletRepo))
+                .withAction(WalletAwkwardAction.class, new WalletAwkwardAction(Clock.systemUTC(), walletRepo))
                 .build();
 
         executor = actionExecutor()
@@ -123,7 +127,8 @@ class EventStreamingProtobufSmtIntegrationTest {
 
         // Both event types live in the same combined descriptor file.
         var payloadDescriptors = NAMESPACE + ".proto.WalletCreatedEvent:" + CONTAINER_DESCRIPTORS_DIR + "/payloads.desc"
-                + "," + NAMESPACE + ".proto.WalletMoneyDepositedEvent:" + CONTAINER_DESCRIPTORS_DIR + "/payloads.desc";
+                + "," + NAMESPACE + ".proto.WalletMoneyDepositedEvent:" + CONTAINER_DESCRIPTORS_DIR + "/payloads.desc"
+                + "," + NAMESPACE + ".proto.WalletAwkwardEvent:" + CONTAINER_DESCRIPTORS_DIR + "/payloads.desc";
 
         var connectorConfig = ConnectorConfiguration.forJdbcContainer(PG)
                 .with("topic.prefix", "dbserver1")
@@ -146,7 +151,8 @@ class EventStreamingProtobufSmtIntegrationTest {
                 RAW_TOPIC,
                 List.of(
                         EventRoute.forEventType("WalletCreatedEvent", EVENT_TOPIC_CREATED),
-                        EventRoute.forEventType("WalletMoneyDepositedEvent", EVENT_TOPIC_DEPOSITED)));
+                        EventRoute.forEventType("WalletMoneyDepositedEvent", EVENT_TOPIC_DEPOSITED),
+                        EventRoute.forEventType("WalletAwkwardEvent", EVENT_TOPIC_AWKWARD)));
         router.start();
     }
 
@@ -197,6 +203,39 @@ class EventStreamingProtobufSmtIntegrationTest {
                 consumer.getHandled().getFirst().getPayload());
         assertThat(event.getModelName()).isEqualTo("Wallet");
         assertThat(new BigDecimal(event.getAmount())).isEqualByComparingTo(new BigDecimal("77.10"));
+    }
+
+    /**
+     * The awkward event: protobuf has no decimal type, so each decimal goes into a string field, and
+     * the number's own text arrives there - the text PostgreSQL's jsonb keeps, so {@code 1E-7} as
+     * {@code 0.0000001}, the same value.
+     */
+    @Test
+    void the_awkward_event_reaches_protobuf_with_every_digit() throws Exception {
+        var consumer = new ProtobufRetryingEventConsumer(
+                KAFKA.getBootstrapServers(), EVENT_TOPIC_AWKWARD, "test-awkward-proto", _ -> {}, 3);
+        consumer.start();
+
+        var wallet = executor.execute(
+                () -> "test-user", WalletCreateAction.class, new WalletCreateAction.Params("Awkward Proto Wallet"));
+        executor.execute(() -> "test-user", WalletAwkwardAction.class, WalletAwkwardAction.Params.of(wallet.id));
+
+        waitForEvents(consumer::getHandled, 1);
+        consumer.close();
+
+        var event =
+                WalletAwkwardEvent.parseFrom(consumer.getHandled().getFirst().getPayload());
+        assertThat(event.getTrailingZero()).isEqualTo("120.50");
+        assertThat(event.getEighteenDecimals()).isEqualTo("0.123456789012345678");
+        assertThat(event.getFiftyDecimals()).isEqualTo("3.14159265358979323846264338327950288419716939937510");
+        assertThat(event.getSixtyDigits()).isEqualTo("123456789012345678901234567890.123456789012345678901234567890");
+        assertThat(event.getTiny()).isEqualTo("0.0000001");
+        assertThat(event.getNegative()).isEqualTo("-0.01");
+        assertThat(event.getHugeWhole()).isEqualTo("1180591620717411303424");
+        assertThat(event.getLargestLong()).isEqualTo(Long.MAX_VALUE);
+        assertThat(event.getADouble()).isEqualTo(0.1);
+        assertThat(event.getText())
+                .isEqualTo(io.ekbatan.test.event_pipeline.common.wallet.models.events.WalletAwkwardEvent.TEXT);
     }
 
     @Test

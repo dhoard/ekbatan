@@ -126,7 +126,7 @@ spotless {
 
 tasks {
     generateJooqClasses {
-        // Only generate for the main 'wallet' database — the eventlog tables are accessed
+        // Only generate for the main 'wallet' database — the event tables (wallet_eventlog) are accessed
         // through the framework's own field constants, no JOOQ codegen for them needed.
         schemas.set(listOf("wallet"))
         basePackageName.set("io.example.wallet.generated.jooq")

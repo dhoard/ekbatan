@@ -7,6 +7,8 @@ micronaut:
 ekbatan:
   namespace: example.wallet
   sharding:
+    # The event tables' database, named after this service: every service on one MySQL server needs its own.
+    eventlogSchema: wallet_eventlog
     defaultShard:
       group: 0
       member: 0

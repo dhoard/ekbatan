@@ -157,6 +157,8 @@ For the API details, read [ActionExecutor](/reference/action-executor/).
 
 After commit, `eventlog.events` contains a durable row. From there, you choose how to use it.
 
+`eventlog` is the default name of the schema that holds the event tables; on MySQL and MariaDB you name it after your service instead, such as `wallet_eventlog` ([Complete project setup](/learn/complete-project-setup/), step 5).
+
 ```text
 eventlog.events
       |

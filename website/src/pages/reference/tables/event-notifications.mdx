@@ -26,6 +26,8 @@ Example: if `WalletMoneyDepositedEvent` has two handlers, `EventFanoutJob` creat
 
 This DDL assumes the base [`eventlog.events`](/reference/tables/events/) table already exists. The first index below is on `eventlog.events`; it is part of the local-handler setup because fan-out polls undelivered event rows.
 
+Like `events`, this table lives in `eventlog` unless `ekbatan.sharding.eventlog-schema` names another schema: see [The schema's name](/reference/tables/events/#the-schemas-name). On MySQL and MariaDB, give every service on a server its own name.
+
 <div data-db="pg">
 
 <CodeBlock filename="src/main/resources/db/migration/V0001__eventlog.sql" language="sql" shadow="orange" code={`CREATE INDEX events_undelivered
@@ -89,7 +91,7 @@ CREATE TABLE eventlog.event_notifications (
     UNIQUE (event_id, handler_name)
 );
 
-CREATE INDEX event_notifications_due ON eventlog.event_notifications (next_retry_at);`} />
+CREATE INDEX event_notifications_due ON eventlog.event_notifications (state, next_retry_at);`} />
 
 </div>
 
@@ -105,13 +107,13 @@ CREATE TABLE eventlog.event_notifications (
     namespace       VARCHAR(255) NOT NULL,
     action_id       CHAR(36)     CHARACTER SET ascii NOT NULL,
     action_name     VARCHAR(255) NOT NULL,
-    action_params   JSON         NOT NULL,
+    action_params   LONGTEXT     CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (JSON_VALID(action_params)),
     started_date    DATETIME(6)  NOT NULL,
     completion_date DATETIME(6)  NOT NULL,
     model_id        VARCHAR(255),
     model_type      VARCHAR(255),
     event_type      VARCHAR(255) NOT NULL,
-    payload         JSON,
+    payload         LONGTEXT     CHARACTER SET utf8mb4 COLLATE utf8mb4_bin CHECK (JSON_VALID(payload)),
     event_date      DATETIME(6)  NOT NULL,
     state           VARCHAR(24)  NOT NULL,
     attempts        INT          NOT NULL DEFAULT 0,
@@ -122,9 +124,13 @@ CREATE TABLE eventlog.event_notifications (
     UNIQUE (event_id, handler_name)
 );
 
-CREATE INDEX event_notifications_due ON eventlog.event_notifications (next_retry_at);`} />
+CREATE INDEX event_notifications_due ON eventlog.event_notifications (state, next_retry_at);`} />
+
+On MySQL, `action_params` and `payload` are text with a JSON check, as in `eventlog.events`, and the fan-out copies them from the event row as they are: see [JSON columns on MySQL](/reference/tables/events/#json-columns-on-mysql). A table made with `JSON` columns is changed as in [Upgrading](/reference/upgrading/#mysql-event-tables-json-columns-become-text).
 
 </div>
+
+The fan-out copies `action_params` and `payload` from the event row, and both are read with every digit: see [numbers are kept exactly](/reference/tables/events/#numbers-are-kept-exactly).
 
 ## Columns
 
@@ -161,6 +167,8 @@ The unique constraint on `(event_id, handler_name)` makes fan-out idempotent per
 | `SUCCEEDED` | Terminal state. The handler returned normally. |
 | `EXPIRED` | Terminal state. The retry window elapsed without a successful handler run. |
 
+**Nothing deletes old rows.** `SUCCEEDED` and `EXPIRED` rows stay until you remove them.
+
 ## Indexes
 
 | Index | Dialect | Purpose |
@@ -168,7 +176,17 @@ The unique constraint on `(event_id, handler_name)` makes fan-out idempotent per
 | `events_undelivered` on `eventlog.events(event_type, event_date)` with `WHERE delivered = FALSE` | PostgreSQL | Lets `EventFanoutJob` find undelivered rows for event types that currently have registered handlers. |
 | `events_pending_fanout` on `eventlog.events(delivered, event_type, event_date)` | MySQL/MariaDB | Same purpose as the PostgreSQL partial index; MySQL and MariaDB do not support PostgreSQL-style partial indexes. |
 | `event_notifications_due` on `eventlog.event_notifications(next_retry_at)` with `WHERE state IN ('PENDING', 'FAILED')` | PostgreSQL | Lets `EventHandlingJob` find due retryable rows without scanning terminal rows. |
-| `event_notifications_due` on `eventlog.event_notifications(next_retry_at)` | MySQL/MariaDB | The state predicate stays in the query because partial indexes are not available. |
+| `event_notifications_due` on `eventlog.event_notifications(state, next_retry_at)` | MySQL/MariaDB | Same purpose as the PostgreSQL partial index. With `state` first, the due rows sit together, so the search never walks past finished rows. |
+
+Finished rows (`SUCCEEDED`, `EXPIRED`) stay in the table, so on MySQL and MariaDB the due index puts `state` first: `EventHandlingJob`'s search for due rows, once a second by default, then skips them. Measured with 1,000,000 finished rows, that search takes under 1 ms; with an index on `next_retry_at` alone it took about 1.9 s on MySQL 8.4 and 1.85 s on MariaDB 11.8, and it grows with every finished row.
+
+If your tables have this index on `next_retry_at` alone, replace it in one migration of your own:
+
+```sql
+ALTER TABLE eventlog.event_notifications
+    DROP INDEX event_notifications_due,
+    ADD INDEX event_notifications_due (state, next_retry_at);
+```
 
 ## Handler names
 
